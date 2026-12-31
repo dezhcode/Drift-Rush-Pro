@@ -1,0 +1,54 @@
+name: Publish Drift Rush 0.10
+on:
+  push:
+    branches: ['import/drift-rush-0.10']
+    paths: ['payload/ready']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/import/drift-rush-0.10'
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: delivery
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: source
+      - name: Verify the Android build, preview and project
+        run: |
+          set -eu
+          cat delivery/payload/source.* > DriftRush-0.10-Source.zip
+          cat delivery/payload/android.* > DriftRush-0.10-ARM64.apk
+          cp delivery/payload/engine.mp3 DriftRush-0.10-V8.mp3
+          cat > SHA256SUMS <<'SUMS'
+          a352ad686bd73a88ca96db1ffe88294bea30eba7f1c4d5f193976c11abd63057  DriftRush-0.10-Source.zip
+          53907cf1975c6f8401f7468456498648b40ea6e9ce7422532127972aa2e72275  DriftRush-0.10-ARM64.apk
+          8150839accdbc8ba97f61a0e0bdcf9ba75f6a5e2c33018b419cb6ee295634a35  DriftRush-0.10-V8.mp3
+          SUMS
+          sha256sum -c SHA256SUMS
+          unzip -q DriftRush-0.10-Source.zip
+      - name: Import the checked project into main
+        working-directory: source
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "b1505a9ad9ed807e8d84a38882d79d51031122d0"
+          cp -a ../DriftRush-0.10/. .
+          git add .
+          test "$(git write-tree)" = "30a2b97d57d1a8f72b68036cfa4cf91223a7aafe"
+          cp ../delivery/payload/overview.md README.md
+          git add README.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Import Drift Rush GP Pro 0.10 with Godot project, Blender scenes and tests"
+          git push origin HEAD:main
+      - name: Publish the signed APK and audio demo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.10.0 DriftRush-0.10-ARM64.apk DriftRush-0.10-V8.mp3 DriftRush-0.10-Source.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$(git -C source rev-parse HEAD)" --title "Drift Rush GP Pro 0.10" --notes "Android ARM64 test build with 24 stages, a six-speed engine mix and a 16-second audio preview. Install over 0.9 to keep your progress. Open DriftRush/project.godot in Godot 4.8 to run the source."
