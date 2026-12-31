@@ -1,0 +1,42 @@
+{
+  "car-revving0": {
+    "page": "https://elevenlabs.io/sound-effects/car-revving",
+    "link": "https://eleven-public-cdn.elevenlabs.io/payloadcms/oo73jzdzfnd-car-revving-sfx-0.mp3"
+  },
+  "car-revving10": {
+    "page": "https://elevenlabs.io/sound-effects/car-revving",
+    "link": "https://eleven-public-cdn.elevenlabs.io/payloadcms/rrpce6vlqvn-car-revving-sfx-10.mp3"
+  },
+  "engine-rev0": {
+    "page": "https://elevenlabs.io/sound-effects/engine-rev",
+    "link": "https://eleven-public-cdn.elevenlabs.io/payloadcms/jjie0p5plqi.mp3"
+  },
+  "ferrari0": {
+    "page": "https://elevenlabs.io/sound-effects/ferrari",
+    "link": "https://eleven-public-cdn.elevenlabs.io/payloadcms/8aodtnrp65o.mp3"
+  },
+  "ferrari4": {
+    "page": "https://elevenlabs.io/sound-effects/ferrari",
+    "link": "https://eleven-public-cdn.elevenlabs.io/payloadcms/czt75n1sxdj.mp3"
+  },
+  "ferrari8": {
+    "page": "https://elevenlabs.io/sound-effects/ferrari",
+    "link": "https://eleven-public-cdn.elevenlabs.io/payloadcms/orb4rs1kh6s.mp3"
+  },
+  "gear-shift1": {
+    "page": "https://elevenlabs.io/sound-effects/gear-shift",
+    "link": "https://eleven-public-cdn.elevenlabs.io/payloadcms/ouqklp76du.mp3"
+  },
+  "gear-shift3": {
+    "page": "https://elevenlabs.io/sound-effects/gear-shift",
+    "link": "https://eleven-public-cdn.elevenlabs.io/payloadcms/9xwfeoinvnb.mp3"
+  },
+  "gear-shift7": {
+    "page": "https://elevenlabs.io/sound-effects/gear-shift",
+    "link": "https://eleven-public-cdn.elevenlabs.io/payloadcms/5zsryr87jpl.mp3"
+  },
+  "race-car6": {
+    "page": "https://elevenlabs.io/sound-effects/race-car",
+    "link": "https://eleven-public-cdn.elevenlabs.io/payloadcms/enqlysno8w8-race-car-sfx-6.mp3"
+  }
+}

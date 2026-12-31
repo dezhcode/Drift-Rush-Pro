@@ -1,0 +1,12 @@
+Drift Rush GP Pro 0.10.0 • Circuit
+Edited engine, throttle, gear and tyre effects by ElevenLabs (elevenlabs.io).
+https://elevenlabs.io/sound-effects/ferrari
+https://elevenlabs.io/sound-effects/engine-rev
+https://elevenlabs.io/sound-effects/car-revving
+https://elevenlabs.io/sound-effects/gear-shift
+https://elevenlabs.io/sound-effects/race-car
+https://elevenlabs.io/sound-effects/car-driving
+Additional forest and spectator ambience created with OpenAI Sound.
+Procedural friction, transmission whine and transient layers mixed at runtime.
+This independent game uses designed sound effects. No automaker sponsorship.
+Inter and Barlow Condensed are distributed under the SIL Open Font License.
