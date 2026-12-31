@@ -1,0 +1,32 @@
+# Local Godot state and export credentials
+.godot/
+.import/
+export_credentials.cfg
+*.translation
+*.tmp
+*.log
+
+# Keep the four editable Blender scenes in build/
+*.blend[0-9]*
+*.apk
+*.aab
+*.idsig
+/build/web/
+*.avi
+
+# Signing material and local environment
+*.jks
+*.keystore
+*.p12
+*.pem
+.env
+.env.*
+local.properties
+
+# Local audio cache and Python tools
+/ref/raw/
+/ref/*.wav
+/ref/*.mp3
+__pycache__/
+.venv/
+.DS_Store
