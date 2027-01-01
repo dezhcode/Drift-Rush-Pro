@@ -453,7 +453,7 @@ func _options_panel():
     _pill(Rect2(88,m-514,784,1054),50,Color("0e1d2b"))
     _stripes(146,m-414,41,GOLD)
     _title("Race setup",423,m-413,72,463)
-    _caption(SCORE_FONT,"0.16.1",767,m-411,31,88,MINT)
+    _caption(SCORE_FONT,"0.16.2",767,m-411,31,88,MINT)
     _caption(BODY,"Graphics",239,m-344,24,192,Color("aac1d3"))
     _caption(BODY,"FPS target",708,m-344,24,218,Color("aac1d3"))
     for i in 3:

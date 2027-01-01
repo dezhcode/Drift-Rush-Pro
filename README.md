@@ -1,6 +1,12 @@
-# Drift Rush GP Pro 0.16.1
+# Drift Rush GP Pro 0.16.2
 
 Drift Rush GP is an offline, portrait racing game for Android. Season 01 has 80 stages and 240 stars; nine future seasons are locked. They combine ten different illustrated terrain sections. This package includes the Godot 4.8 project, edited audio, editable Blender 4.3 scenes, rendering scripts and tests.
+
+## Bridge approach fix in 0.16.2
+
+- Removed incorrectly oriented, overlapping longitudinal bridge joints, and added smooth grade transitions to both loop overpasses. The straight asphalt and painted edges continue across each approach; the underpass retains its existing occlusion and cast shadow.
+- Re-rendered only the neighborhoods of terrain sections 03, 08 and 09 from the existing Blender scene. `structures.py` and `crossing_geometry.py` generate the new deck geometry; `tools/rebake_crossings.py` and `tools/apply_crossing_bakes.py` reproduce the localized bake using the original 0.16.1 terrain plates and original editable ForestCircuit scene.
+- No road plan, simulation, score, season, or car changes. Version code 26; the Android preview uses the same package and signing identity as 0.16.1, so it can update that installation. Stage 11 was rendered in the actual Godot scene on both passes; the crossing regression passed at both viewport sizes. Physical-device testing remains pending.
 
 ## Season 01 merge in 0.16.1
 

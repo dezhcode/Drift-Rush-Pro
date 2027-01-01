@@ -1,5 +1,6 @@
 """Crossovers and canyon structures. Keep the deck surface on its plan projection."""
 from common import *
+from crossing_geometry import approach_faces
 def build(L,crossings,road,steel,chrome,edge,black,gold,paint,red,fence,stone):
     iron=mat('Weathered steel','38475a',.51,.39)
     vermilion=mat('Truss paint','c64325',.46,.13)
@@ -38,19 +39,17 @@ def build(L,crossings,road,steel,chrome,edge,black,gold,paint,red,fence,stone):
             for k in range(-span+20,span,62):
                 box(k,sign*(h-6),Z+18,11,8,3,iron)
                 box(k,sign*(h-6),Z+21,8,4,1,reflector)
-            for t in range(-span+67,span,175):
-                box(t,0,Z,1.8,h*1.78,.45,black)
         if cross:
             for j in range(-span,span,98):
                 box(j,0,Z+.3,5,52,.3,paint)
         else:
             for s in [-1,1]:
-                for j in range(3):
-                    box(s*(span-43-j*13),0,Z+.5,4,294,.2,steel if j!=1 else gold)
                 for q in [-1,1]:
                     box(q*(span-24),s*173,Z+18,19,50,5,black)
                     for i in range(-1,2):
                         box(q*(span-24)+i*14,s*173,Z+23,18,6,.5,gold)
+        for polygon,kind in approach_faces(idx,desc):
+            face(polygon,{'road':road,'paint':paint,'edge':edge}[kind])
         mesh('02 | High road %02d'%idx)
     # Deep river pass. Red suspension pylons rest on broad stone piers and
     # the main cables fall in a parabola to a shallow central saddle.
