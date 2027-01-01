@@ -32,7 +32,7 @@ func go():
             last=d.body_yaw
         ok=ok and max_step<.041 and absf(d.rack)<.02 and absf(d.drift)<.02
         print("maximum yaw step ",rad_to_deg(max_step)," free slip ",d.drift)
-    # No steering without an attached winch, and no hidden auto-correction in Pro.
+    # No steering with neutral input, and no hidden auto-correction in Pro.
     var last_speed=0.
     var last_grip=1.
     var last_slide=0.

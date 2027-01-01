@@ -7,16 +7,13 @@ import bmesh
 random.seed(21)
 points,turns,bridges=route()
 bridges+=[dict(x=480,y=H)]
-pts=[(x,y+j,a) for j in [-H,0,H] for x,y,a in points if -1500<y+j<H+1600]
-turns=[dict(**{**p,'y':p['y']+j,'hy':p['hy']+j,'start':p['start']+j,'end':p['end']+j}) for j in [-H,0,H] for p in turns if -1500<p['y']+j<H+1400]
+pts=points
+def arc_points(t,extra=0):
+    return pts[t['first']-extra:t['last']+extra+1]
 centers=[]
-for idx in range(8):
+for idx in range(N):
     pp,_=module(idx)
     centers.append((max(q[0] for q in pp)+min(q[0] for q in pp))*.5)
-def on_arc(p,t,extra=0):
-    before=(p[0]-t['sx'])*sin(t['inc'])+(p[1]-t['start'])*cos(t['inc'])
-    after=(p[0]-t['ex'])*sin(t['out'])+(p[1]-t['end'])*cos(t['out'])
-    return before>=-extra and after<=extra
 sun=light(2.61);sun.data.angle=radians(10);sky.inputs[1].default_value=.40
 # World-space materials with broad and fine detail
 def surface(name,col1,col2,scale,detail=2,rough=.65):
@@ -60,8 +57,8 @@ def surface(name,col1,col2,scale,detail=2,rough=.65):
     tr.links.new(next(n for n in tr.nodes if n.type=='VALTORGB').outputs[0],p.inputs['Base Color'])
     return idx
 grounds=[surface('Fairway',lo,hi,.42,2) for lo,hi in [
-('5a8618','bdcf41'),('1f5932','83ae46'),('436d14','8aae27'),('b47729','eec457'),('326953','89ad68'),('753d19','d69448'),('829bb5','e5f6ff'),('225030','629650')]]
-def region(y):return int(y//L)%8
+('5a8618','bdcf41'),('1f5932','83ae46'),('436d14','8aae27'),('b47729','eec457'),('326953','89ad68'),('753d19','d69448'),('829bb5','e5f6ff'),('225030','629650'),('427134','a6bd62'),('87431c','ecaa4a')]]
+def region(y):return int(y//L)%N
 
 road=surface('Basalt','232630','6b6d76',.67,1)
 sea=surface('Glacier','044c65','c7f7ff',.066,4,.3)
@@ -70,7 +67,7 @@ kerbR=mat('Vermilion','df4133');kerbW=mat('Enamel','fff2d6'); edge=mat('Paver se
 black=mat('Carbon','20212b'); steel=mat('Zinc','9dabb8',.36,.3);chrome=mat('Chrome','edeff8',.26,.4)
 gold=mat('Hazard yellow','ffc533',.45,0,.18,.12);trunk=mat('Cedar','664621')
 forests=[]
-for palette in ['365910 528209 74a012 99c727 c9eb34','103e29 126039 248247 56aa46 96cf5a','164926 26642a 538716 83ad13 b9d837','862c09 b8430b cd6110 e68f12 ffbb14','0c4440 0a6346 10836c 47a778 9bcc92','672013 9d2411 c83711 e85709 ff920f','24495c 407789 95bdd5 c5ddeb f3fbff','0a322d 0c503e 176f48 319347 73b752']:
+for palette in ['365910 528209 74a012 99c727 c9eb34','103e29 126039 248247 56aa46 96cf5a','164926 26642a 538716 83ad13 b9d837','862c09 b8430b cd6110 e68f12 ffbb14','0c4440 0a6346 10836c 47a778 9bcc92','672013 9d2411 c83711 e85709 ff920f','24495c 407789 95bdd5 c5ddeb f3fbff','0a322d 0c503e 176f48 319347 73b752','1e481f 285734 4e802f 77a339 acbf43','7e2214 a73713 cf4c18 e97015 fab924']:
     forests.append([mat('Foliage',c,.64,0,.22,.07) for c in palette.split()])
 pine=forests[0]
 stone=[mat('Granite',c) for c in ('a09a97','b7ada4','c5bcb4','aaa6a8','928e90','d6cebd')]
@@ -80,23 +77,39 @@ petal=[mat('Blossom',c,.55,0,.16,.17) for c in ('ffffff','fdf7ff','ffca11','cb98
 def shore(b,x,side):
     return b['y']+side*(253+22*sin(x/51+side)+13*cos(x/35+3)+11*sin(x/17)) - (x-b['x'])*.22
 for b in bridges:
-    slab(480,b['y'],-33,5856,2010,5,sea)
+    slab(480,b['y'],-33,7800,2250,5,sea)
     for side in (-1,1):
-        for x in range(-2450,3450,12):
+        for x in range(-3552,4620,12):
             xx=x+12;y=shore(b,x,side);yy=shore(b,xx,side)
             A=[(x,y,0),(xx,yy,0),(xx,b['y']+side*(L/2),0),(x,b['y']+side*(L/2),0)]
-            face(A[::side],grounds[region(b["y"]+side*200)])
+            if region(b['y']+side*200)==6 and side==1:
+                yy0=b['y']
+                def rim(x,bank):
+                    return yy0+1530+bank*523+102*sin(x/391)+37*cos(x/112)+15*cos(x/39+bank)+12*cos(x/21)
+                lo,hi=rim(x,-1),rim(x,1)
+                lo2,hi2=rim(xx,-1),rim(xx,1)
+                face([A[0],A[1],(xx,lo2,0),(x,lo,0)],grounds[6])
+                face([(x,hi,0),(xx,hi2,0),A[2],A[3]],grounds[6])
+                for a,c,sgn in [(lo,lo2,1),(hi,hi2,-1)]:
+                    for m,(v,z) in enumerate([(30,-44),(63,-103),(93,-182),(156,-258)]):
+                        if m==0:last=((x,a,0),(xx,c,0))
+                        now=((x,a+v*sgn+sin(x/20+m)*12,z),(xx,c+v*sgn+sin(xx/20+m)*12,z))
+                        face([last[0],last[1],now[1],now[0]][::sgn],stone[(m+int((x+4200)/96))%5])
+                        last=now
+            else:
+                face(A[::side],grounds[region(b["y"]+side*200)])
             face([(x,y,0),(x,y-side*31,-35),(xx,yy-side*31,-35),(xx,yy,0)][::side],stone[4])
+slab(480,L*6+1610,-235,7800,1980,8,sea)
 mesh('01 | Embankments and alpine rivers')
 # Offset road ribbons with sloping edges
 def at(p,u=0,z=6,f=0):
     x,y,a=p
     return (x+u*1.155*cos(a)+f*sin(a),y-u*1.155*sin(a)+f*cos(a),z)
 for l,r,z,zt,m in [(-133,133,6,6,road),(-139,-133,6.6,6.6,paint),(133,139,6.6,6.6,paint),(-141,-139,-6,6,edge),(139,141,6,-6,edge),(-139,139,4,4,road)]:
-    for p,q in zip(pts,pts[1:]):face([at(p,l,z),at(p,r,zt),at(q,r,zt),at(q,l,z)],m)
+    for p,q in zip(pts,pts[1:]+[(480,H,0)]):face([at(p,l,z),at(p,r,zt),at(q,r,zt),at(q,l,z)],m)
 mesh('02 | Fine asphalt and continuous pinstripe')
 for t in turns:
-    d=t['side'];choices=[p for p in pts if t['start']-8<=p[1]<=t['end']+6 and on_arc(p,t,6)]
+    d=t['side'];choices=arc_points(t)
     for s in [d,-d]:
         strip=choices if s==d else choices[len(choices)//5:len(choices)*4//5]
         start=strip[0]; acc=0; idx=0
@@ -140,7 +153,9 @@ def sign(p,s):
 used_signs=[]
 for k,t in enumerate(turns):
     s=-t['side']
-    group=[p for p in pts if t['y']-169<p[1]<t['y']-36]
+    arc=arc_points(t)
+    mid=len(arc)//2
+    group=arc[max(0,mid-38):mid-8]
     if len(group)<4:continue
     for i,(p,q) in enumerate(zip(group,group[1:])):
         for u,v,h,g,m in [(144,145,5,21,steel),(145,148,21,24,chrome),(148,156,24,24,steel),(156,157,24,6,edge)]:
@@ -152,7 +167,7 @@ for k,t in enumerate(turns):
     xx,yy,_=at(group[int(len(group)*.45)],s*193);used_signs.append((xx,yy,74))
 mesh('04 | Bridge rails and hazard chevrons')
 # Club circuit with staggered grid positions, runoff, camera-side grandstands
-accent=[mat('Circuit enamel',v,.53,0,.13,.09) for v in ['03c2c2','00b0f3','ed3630','098baa','fe4836','1260c5','ff4d24','ffb711']]
+accent=[mat('Circuit enamel',v,.53,0,.13,.09) for v in ['03c2c2','00b0f3','ed3630','098baa','fe4836','1260c5','ff4d24','ffb711','e7861e','14858a']]
 dark=mat('Fence graphite','122031')
 blue=mat('Race navy','173450')
 wear=surface('Rubbered in','1d2027','5a5a64',.57,2)
@@ -161,7 +176,7 @@ skin=[mat('Cap',v) for v in ['a96339','dfa570','75422c','252134','e6bd91','fffbe
 def strip(p,q,s,i,j,z,m):
     face([at(p,s*i,z),at(p,s*j,z),at(q,s*j,z),at(q,s*i,z)][::s],m)
 for k,t in enumerate(turns):
-    group=[p for p in pts if t['start']-77<p[1]<t['end']+66 and on_arc(p,t,55)]
+    group=arc_points(t,9)
     s=-t['side']
     for i,(p,q) in enumerate(zip(group,group[1:])):
         u=i/(len(group)-1)
@@ -181,8 +196,7 @@ for k,t in enumerate(turns):
                 face([at(p,-s*(a-width),6.12),at(p,-s*(a+width),6.12),at(q,-s*(v+width),6.12),at(q,-s*(v-width),6.12)][::-s],wear)
     # tyre stacks along the bend
     last=None
-    for p in group:
-        if not t['y']+34<p[1]<t['y']+139:continue
+    for p in group[len(group)//2+8:len(group)//2+37]:
         x,y,_=at(p,s*207)
         if last and hypot(x-last[0],y-last[1])<26:continue
         last=(x,y)
@@ -196,29 +210,13 @@ for b in bridges:
     cx,cy=b['x'],b['y']
     for s in [-1,1]:
         for j in range(3):
-            y=cy+451-j*246+(s-1)*49
+            y=cy+477-j*246+(s-1)*49
             x=cx+s*71
             slab(x,y,6.18,102,4,.2,paint)
             for i in [-1,1]:slab(x+i*49,y-19,6.18,4,36,.2,paint)
         x=cx+s*290
         # segmented pontoons, bleachers step back away from the track
         slab(x,cy,-51,170,645,58,dark)
-        for j in range(6):
-            xx=cx+s*(218+j*29)
-            z=11+10*j
-            slab(xx,cy,4,29,632,z-4,steel if j==0 else blue)
-            for i in range(-12,13):
-                if i in (0,-1):continue
-                yy=cy+24*i+13
-                slab(xx,yy,z,24,21,5,blue if i%6 else kerbR)
-                if ri(0,8)==0:continue
-                y2=yy+U(-3,3)
-                c=pick(seat)
-                slab(xx-s*2,y2,z+4,12,16,14,c,U(-.23,.23))
-                cyl(xx-s*3,y2,z+18,5.9,8,pick(skin),9)
-                if ri(0,4)==1:cyl(xx-s*4,y2,z+24,6.8,4,pick(seat),10)
-                if ri(0,3)==1:slab(xx-s*6,y2+7,z+12,6,5,18,c)
-            for i in (-1,1):slab(xx,cy+i*312,z,28,8,7,paint)
         for i in range(-3,4):
             xx=cx+s*199
             yy=cy+98*i
@@ -238,7 +236,7 @@ mesh('06 | Riverside bleachers, signal flags and grid boxes')
 # Sculpt pointed fir boughs, star-shaped with upward folds
 def fir(x,y,r):
     pine=forests[region(y)]
-    if region(y) in (1,3,5,7) and U(0,1)<.64:
+    if region(y) in (1,3,5,7,9) and U(0,1)<.64:
         cyl(x,y,0,r*.17,1.6*r,trunk,8)
         shade=forests[3] if region(y)==5 and ri(0,2)==0 else pine
         for j in range(6):
@@ -316,14 +314,41 @@ for b in bridges:
                 a=U(0,6.28);l=U(.62,1.26)*r
                 slab(xx+l*cos(a),yy+l*sin(a),-27,U(2,19),U(1,3),.2,foam,U(-.44,.2))
 mesh('05 | Faceted river stones')
+# Broken ledges, falls and granite pillars beneath a long suspension viaduct.
+for s in [-1,1]:
+    for j in range(156):
+        x=-2390+39*j+U(-18,18)
+        r=U(35,112)
+        if abs(x-480)<210+r:continue
+        y=6*L+1530+s*523+102*sin(x/391)+37*cos(x/112)
+        rock(x,y,r,-19)
+        rock(x+16,y-90*s,.87*r,-132)
+        rock(x+31,y-173*s,.55*r,-213)
+        for k in range(6):
+            slab(x+U(-77,77),y-s*U(169,225),-225,U(13,57),U(1,4),.15,foam,U(-.21,.2))
+        if j%2==0:fir(x,y+s*U(88,131),U(39,70))
+mesh('07 | Gorge ridge')
+from structures import build
+crossings={idx:crossing(idx,module(idx)[1]) for idx in [3,8,9]}
+build(L,crossings,road,steel,chrome,edge,black,gold,paint,kerbR,fence,stone)
+
 # Reserve pit service strip and tunnel walls on long exits.
-for idx in range(8):
+for idx in range(N):
     _,tt=module(idx)
     for y in range(int(tt[-1]['end'])+190,L-400,80):
-        for x in ([230,130] if idx in [0,2,4,7] else [260,700]):
+        for x in ([230,130] if idx in [0,2,4,7,8,9] else [260,700]):
             busy.append((x,idx*L+y,104))
 from collections import defaultdict
 grid=defaultdict(list)
+def protected(x,y,r):
+    local=y%L
+    reg=region(y)
+    if reg==6 and 820-r<local<2230+r:return True
+    if reg in [3,8,9]:
+        spec=crossings[reg]
+        d=abs((x-480)*cos(spec['angle'])-(local-spec['y'])*sin(spec['angle']))
+        if d<r+210 and (reg==3 or abs(x-480)<610):return True
+    return False
 def cell(x,y):return int(x//240),int(y//240)
 for u,v,b in busy:grid[cell(u,v)].append((u,v,b))
 def overlaps(x,y,r):
@@ -334,12 +359,12 @@ def overlaps(x,y,r):
                 if (u-x)**2+(v-y)**2<(.93*r+b)**2:return True
     return False
 for kind,size,count,minsep in [(fir,(52,108),3400,185),(fir,(33,74),2300,183),(rock,(20,54),1280,179),(fir,(20,50),1430,184),(rock,(8,29),1130,176),(flowers,(15,30),1360,172)]:
-    for _ in range(count*4):
-        y=U(0,H);x=centers[region(y)]+U(-1610,1610);r=U(*size)
+    for _ in range(count*6):
+        y=U(0,H);x=centers[region(y)]+U(-2280,2280);r=U(*size)
         if kind==fir and region(y)==0 and U(0,1)<.43:continue
         if not minsep+r+14<tree.find((x,y,0))[2]<1050:continue
         if any(shore(b,x,-1)-r<y<shore(b,x,1)+r for b in bridges):continue
-        if overlaps(x,y,r):continue
+        if overlaps(x,y,r) or protected(x,y,r):continue
         grid[cell(x,y)].append((x,y,r*.89))
         state=random.getstate()
         kind(x,y,r)
@@ -347,7 +372,7 @@ for kind,size,count,minsep in [(fir,(52,108),3400,185),(fir,(33,74),2300,183),(r
         if y<1330:random.setstate(state);kind(x,y+H,r)
     mesh('06 | '+kind.__name__)
 # Talus and broken rock shelves above the forest switchbacks.
-for idx in [2,4,6,7]:
+for idx in [2,4,6,7,8,9]:
     path,_=module(idx)
     for q in range(14):
         p=path[int((.15+.59*q/14)*len(path))]
@@ -360,7 +385,7 @@ for idx in [2,4,6,7]:
         for j in range(12):
             px=x+U(-147,147);py=y+U(-179,179)
             d=tree.find((px,py,0))[2]
-            if d<327:continue
+            if d<327 or protected(px,py,190) or any(hypot(px-r['x'],py-r['hy'])<294 for r in turns if r['region']==idx):continue
             r=min(d-218,U(85,215))
             rock(px,py,r,r*.13)
 mesh('07 | Granite ridge')
@@ -383,10 +408,11 @@ if 'test' in sys.argv:
     frame(3220,1706,.65);shoot('work/bridge')
 else:
     sc.render.filepath='//Valley.png'
-    frame(L/2,L,.5)
+    frame(L/2,L,.4375)
     save("ForestCircuit")
     sc.cycles.samples=4
     sc.render.image_settings.file_format='PNG';sc.render.image_settings.color_mode='RGB'
-    for i in range(8):
-        frame(L*i+L/2,L,.5)
+    sc.render.use_persistent_data=True
+    for i in ([8,3,9] if "flyovers" in sys.argv else [8,6,3,9,0,1,2,4,5,7]):
+        frame(L*i+L/2,L,.4375)
         shoot('DriftRush/art/valley'+str(i))

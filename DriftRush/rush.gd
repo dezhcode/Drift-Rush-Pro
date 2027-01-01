@@ -2,8 +2,28 @@ extends Node2D
 # All gameplay distances use the same coordinate system as the Blender road.
 enum Mode { READY, RUN, PAUSE, CRASH, RESULT, WIN, MAP }
 const WIDTH := 960.0
+const LOW_BEAM = preload("res://art/low_beam.png")
+const CAR_SIZE := Vector2(129.,223.)
+const PLATE_SIZE := Vector2(288.,498.)
+# Projected centres of the two optical elements on the right, from vehicle.py.
+# Pixel positions relative to the centre of the Blender plate. Mirror on the left.
+const INNER_PROJECTOR := Vector2(64.481604,-196.906948) * CAR_SIZE / PLATE_SIZE
+const OUTER_PROJECTOR := Vector2(75.522170,-183.120604) * CAR_SIZE / PLATE_SIZE
 
 
+const Chassis = preload("res://chassis.gd")
+const DAPPLE = preload("res://art/dapple.png")
+const SURFACE = preload("res://art/body_surface.png")
+const TREAD = preload("res://art/tread.png")
+const SHADOW_ATLAS=preload("res://art/occlusion.png")
+const SHADOW_SIZE=Vector2(264.,330.)
+const SUN_VECTOR = [Vector2(49,31),Vector2(23,20),Vector2(-57,29),Vector2(9,8)]
+const SUN_GAIN = [.85,1.,.86,.13]
+const HAPTICS = ["Off","Soft","Normal","Strong"]
+var ride=Chassis.new()
+var haptics=2
+var current_plate=0
+var lamp_origin=0.
 const CAR := preload("res://art/coupe.png")
 const HUB := [preload("res://art/hub0.png"),preload("res://art/hub1.png")]
 const SCORE_FONT := preload("res://type/Score.ttf")
@@ -15,7 +35,13 @@ const MINT := Color("66fcff")
 const SAVE := "user://valley.cfg"
 var terrain: Array[Texture2D] = []
 var road := PackedVector2Array()
-var heights := PackedFloat32Array()
+var cursor=preload("res://route_cursor.gd").new()
+var crossings=[]
+var under_deck=0.
+var preview_offset=Vector2.ZERO
+var follow_target=Vector2.ZERO
+var bridge_signs=[]
+var cue_locked=false
 var turns: Array = []
 
 var sounds := {}
@@ -74,6 +100,8 @@ func _lighting_setup():
     var coat=ShaderMaterial.new()
     coat.shader=preload("res://paint.gdshader")
     material=coat
+    material.set_shader_parameter("surface_map",SURFACE)
+    material.set_shader_parameter("shade_map",DAPPLE)
     boost_sprite=_layer(glow,preload("res://bloom.gdshader"),-2)
     for i in 3:
         var fog=_layer(MIST,preload("res://mist.gdshader"),-1)
@@ -90,7 +118,7 @@ func _light_pose():
         boost_sprite.material.set_shader_parameter("clock",timer)
     var section=clampi(floori(-car.y/TILE),0,terrain.size()-1)
     var y=-car.y-section*TILE
-    var high=STAGES[stage][section] in [2,4,6,7]
+    var high=STAGES[stage][section] in [2,4,6,7,8,9]
     var amount=smoothstep(0,680,y)*(1-smoothstep(TILE-740,TILE,y))*(1-tunnel)
     for i in mist_layers.size():
         var fog=mist_layers[i]
@@ -139,8 +167,30 @@ func _mix(key:String,amount:float,pitch:float,dt:float):
     a.volume_linear=lerpf(a.volume_linear,vol,1.-exp(-dt*31.))
     a.pitch_scale=clampf(pitch,.32,2.16)
 
-func _buzz(ms:int,amp:float):
-    if OS.has_feature("android"):Input.vibrate_handheld(ms,amp)
+func _buzz(ms:int,amp:float,priority:=false):
+    if haptics==0 or (ride.buzz_lock>0. and not priority):return
+    ride.buzz_lock=.052 if priority else .078
+    # Duration still distinguishes the levels on hardware without amplitude control.
+    var strength=[0.,.54,1.,1.26][haptics]
+    var duration=roundi(ms*[0.,.78,1.,1.16][haptics])
+    if OS.has_feature("android"):
+        Input.vibrate_handheld(duration,clampf(amp*strength,.02,1.))
+
+func _feedback(dt:float):
+    ride.advance(dt,sim,near_edge,rpm,timer,engine_thump)
+    if ride.release_after>0.:
+        ride.release_after-=dt
+        if ride.release_after<=0.:_buzz(14,.46,true)
+    if near_edge>96. and not ride.shoulder:
+        ride.shoulder=true
+        ride.rim_hit=1.
+        if not cue:_buzz(16,.49)
+    elif near_edge<75.:ride.shoulder=false
+    if hooked and not cue and sim.contact>.105 and (not cue_locked or release_at-sim.contact>.095) and ride.pulse_after<=0.:
+        var pull=clampf(.66*sim.tension+.34*sim.slip_power,0.,1.)
+        if pull>.22:
+            _buzz(roundi(6.+8.*pull),.1+.25*pull)
+            ride.pulse_after=lerpf(.24,.115,pull)
 
 # A separate tachometer and driveline model. No changes to tire or winch forces.
 const REDLINE=8100.
@@ -217,7 +267,8 @@ func _drivetrain(dt:float,active:bool,speed:float,ratio:float,spin:float,scrub:f
             shift_start=rpm*REDLINE
             shift_time=.202 if shift_up else .215
             engine_thump=1.
-            jolt=2.9
+            jolt=2.2
+            if not cue:_buzz(9,.23)
             _play("shift",-12.6 if shift_up else -15.,.94+.089*gear)
             if shift_up:
                 if not cruising:_play("upcut",-10.-gear*.82,.78+.1*gear)
@@ -227,6 +278,7 @@ func _drivetrain(dt:float,active:bool,speed:float,ratio:float,spin:float,scrub:f
                 pop_delay=.069 if not cruising else 0.
             else:
                 down_blip=1.
+                if speed>12. and not cruising:flare=maxf(flare,.72)
                 _play("blip",-6.8,1.34+.055*gear)
     # An ignition cut precedes the clutch bite, followed by a short torque surge.
     var cut=(1.-smoothstep(.066,.158,gear_age)) if shift_up else 0.
@@ -295,21 +347,25 @@ func _audio(dt):
     var section=clampi(floori(-car.y/TILE),0,terrain.size()-1)
     var biome=STAGES[stage][section]
     var local_y=-car.y-section*TILE
-    var mountain=biome in [2,4,6,7]
+    var mountain=biome in [2,4,6,7,8,9]
     var straight=local_y>modules[biome].turns[-1].end+220
     var crowd=maxf(1.-smoothstep(230.,970.,local_y),smoothstep(TILE-970,TILE-270,local_y))
-    if straight and biome in [0,2,4,7]:crowd=maxf(crowd,.65)
+    if straight and biome in [0,2,4,7,8,9]:crowd=maxf(crowd,.65)
     _drivetrain(dt,active,speed,ratio,spin,scrub,pull)
     var degrees=absf(rad_to_deg(sim.drift)) if active else 0.
     for i in 2:
         var suffix="" if i==0 else "_r"
         var grip=sim.scrub[i+2]*smoothstep(4,13,degrees)*(.73+.12*sim.wheels[i+2])
-        var pitch=.81+.13*ratio+.0029*degrees+.035*i
-        _mix("rub"+suffix,grip*(.169-.101*smoothstep(18,35,degrees)),pitch,dt)
-        _mix("slide"+suffix,.202*grip*smoothstep(14,31,degrees),pitch,dt)
+        var pitch=.81+.13*ratio+.0029*degrees+.035*i-.047*sim.load_drag
+        _mix("rub"+suffix,grip*(.169-.101*smoothstep(18,35,degrees)+.095*sim.load_drag),pitch-.048*sim.load_drag,dt)
+        _mix("slide"+suffix,(.202+.027*sim.load_drag)*grip*smoothstep(14,31,degrees),pitch,dt)
         _mix("scream"+suffix,.113*grip*smoothstep(32,55,degrees),pitch+.03,dt)
     if active:
-        if slip_memory>=13. and degrees<13. and not hooked:_play("bite",-15,.84+.26*ratio)
+        if slip_memory>=13. and degrees<13. and not hooked:
+            _play("bite",-15,.84+.26*ratio)
+            ride.grip_hit=1.
+            ride.tap_side=last_side
+            _buzz(13,.31)
         if slip_memory<46. and degrees>=46.:_buzz(23,.33)
         if speed>14 and rail_lock<=0 and (near_edge>77. or (straight and local_y<TILE-505)):
             rail_lock=.71
@@ -320,7 +376,7 @@ func _audio(dt):
     _mix("stand",.133*crowd*ambient,1.,dt)
     _mix("birds",(.038 if active else .077)*ambient*(.24 if mountain else 1.)*(1.-.48*crowd),1.+.02*biome,dt)
     _mix("hill",.064*ambient*(1. if mountain else .36),.83+.29*ratio,dt)
-    var reflections=maxf(tunnel,.296 if mountain else 0.) if active and not muted else 0.
+    var reflections=maxf(maxf(tunnel,under_deck*.8),.296 if mountain else 0.) if active and not muted else 0.
     echo.tap1_level_db=linear_to_db(maxf(.0003,reflections*.38))
     echo.tap2_level_db=linear_to_db(maxf(.0003,reflections*.23))
     var load=clampf(-sim.longitudinal*.061+.28*scrub,0.,1.) if active else 0.
@@ -360,7 +416,10 @@ func _options_touch(p:Vector2,y:float):
     if absf(y-177)<53 and quality==2:
         high_rate=not high_rate
         _quality()
-    if absf(y-300)<55:
+    if absf(y-300)<55 and p.x>488:
+        haptics=(haptics+1)%HAPTICS.size()
+        _buzz(23,.55,true)
+    elif absf(y-300)<55:
         muted=not muted
         if muted:
             for s in sounds.values():s.volume_db=-75
@@ -374,7 +433,7 @@ func _options_panel():
     _pill(Rect2(88,m-514,784,1054),50,Color("0e1d2b"))
     _stripes(146,m-414,41,GOLD)
     _title("Race setup",423,m-413,72,463)
-    _caption(SCORE_FONT,"0.10",767,m-411,31,88,MINT)
+    _caption(SCORE_FONT,"0.14.0",767,m-411,31,88,MINT)
     _caption(BODY,"Graphics",239,m-344,24,192,Color("aac1d3"))
     _caption(BODY,"FPS target",708,m-344,24,218,Color("aac1d3"))
     for i in 3:
@@ -386,14 +445,18 @@ func _options_panel():
         _title(QUALITY[i],320,y-14,43,168,col)
         _caption(BODY,["Light effects","Balanced effects","Full effects"][i],367,y+24,22,255,col if c else Color("b8cddc"))
         _caption(SCORE_FONT,str([30,60,120 if high_rate else 60][i]),712,y,44,146,col)
-    for i in 2:
-        var pos=m+177+123*i
-        var enabled=i==1 or quality==2
-        var on=not muted if i==1 else quality==2 and high_rate
-        _pill(Rect2(135,pos-51,690,102),26,Color("1a3042") if enabled else Color("132633"))
-        _title("Sound" if i else "120 Hz  /  Ultra",336,pos,38,370,Color.WHITE if enabled else Color("8a9eac"))
-        _pill(Rect2(682,pos-25,104,50),25,MINT if on else Color("425363"))
-        draw_circle(Vector2(759 if on else 709,pos),19,INK if on else Color("d1dce3"))
+    var fast=quality==2 and high_rate
+    _pill(Rect2(135,m+126,690,102),26,Color("1a3042") if quality==2 else Color("132633"))
+    _title("120 Hz  /  Ultra",336,m+177,38,370,Color.WHITE if quality==2 else Color("8a9eac"))
+    _pill(Rect2(682,m+152,104,50),25,MINT if fast else Color("425363"))
+    draw_circle(Vector2(759 if fast else 709,m+177),19,INK if fast else Color("d1dce3"))
+    _pill(Rect2(135,m+249,339,102),26,Color("1a3042"))
+    _title("Sound",249,m+300,38,180)
+    _pill(Rect2(340,m+275,104,50),25,MINT if not muted else Color("425363"))
+    draw_circle(Vector2(417 if not muted else 367,m+300),19,INK if not muted else Color("d1dce3"))
+    _pill(Rect2(488,m+249,337,102),26,Color("1a3042"))
+    _title("Haptics",603,m+300,35,168)
+    _caption(BODY,HAPTICS[haptics],746,m+300,25,128,MINT if haptics else Color("99acbe"))
     _pill(Rect2(265,m+393,430,110),42,GOLD)
     _title("Done",480,m+448,50,262,INK)
 
@@ -405,34 +468,57 @@ func _settings_key(p:Vector2):
         draw_circle(xy+Vector2(8 if j==1 else -7,0),6,GOLD)
     _title(QUALITY[quality],p.x+31,p.y,36,113,Color.WHITE)
 
+# Rotation in car space compensates for body yaw, keeping the sun fixed on the track.
+# Red and green hold two solar elevations. Blue holds diffuse occlusion.
+func _shadow_frames(yaw:float,period:int)->Vector4:
+    var index=fposmod(SUN_VECTOR[period].angle()-yaw,TAU)*(32./TAU)
+    var first=floori(index)%32
+    var elevation=[.84,0.,1.,0.][period]
+    return Vector4(first,(first+1)%32,index-floorf(index),elevation)
+
 func _atmosphere(section:int):
     if section_tex!=section:
         section_tex=section
         material.set_shader_parameter("valley",terrain[section])
-    var mod=modules[STAGES[stage][section]]
-    var uv=Vector2((car.x-mod.center+1600)/3200.,1.-(-car.y-section*TILE)/TILE)
+    var biome=STAGES[stage][section]
+    var mod=modules[biome]
+    var lit=fposmod(facing,TAU)*32./TAU
+    current_plate=posmod(floori(lit),32)
+    material.set_shader_parameter("next_plate",lighting[(current_plate+1)%32])
+    material.set_shader_parameter("blend_plate",lit-floorf(lit))
+    material.set_shader_parameter("car_pos",car+ride.offset.rotated(facing))
+    material.set_shader_parameter("body_lean",ride.lean)
+    material.set_shader_parameter("lamp_origin",lamp_origin)
+    material.set_shader_parameter("brake",ride.brake)
+    material.set_shader_parameter("running_lights",_lamp_level())
+    material.set_shader_parameter("shadow_frames",_shadow_frames(facing,daylight))
+    material.set_shader_parameter("trees",_tree_density(biome))
+    material.set_shader_parameter("sun_gain",SUN_GAIN[daylight])
+    var uv=Vector2((car.x-mod.center+MAP_WIDTH*.5)/MAP_WIDTH,1.-(-car.y-section*TILE)/TILE)
     material.set_shader_parameter("site",uv)
+    material.set_shader_parameter("deck_origin",Vector2(mod.center-MAP_WIDTH*.5,-(section+1)*TILE))
     material.set_shader_parameter("bearing",Vector2(cos(facing),sin(facing)))
     material.set_shader_parameter("light",sky_tint)
-    material.set_shader_parameter("roof",tunnel)
+    material.set_shader_parameter("roof",maxf(tunnel,.76*under_deck))
     material.set_shader_parameter("clock",timer)
     for t in tiles:
         if not t.visible:continue
         t.material.set_shader_parameter("clock",timer)
         t.material.set_shader_parameter("boost",nitro)
+        t.material.set_shader_parameter("backfire",maxf(flare,.28*motor_load))
         t.material.set_shader_parameter("car_at",frame_tf*(car+view+shake_xy))
         t.material.set_shader_parameter("tail",Vector2.DOWN.rotated(facing+bank))
 func _outdoor(dt):
-    var distance=-car.y
+    var distance=cursor.distance
     if distance>last_leaf+68. and quality>0:
         last_leaf=distance
-        var k=heights.bsearch(distance+1380.)
+        var k=cursor.lengths.bsearch(distance+1380.)
         if k<road.size()-1:
             var d=(road[k+1]-road[k]).normalized()
-            var section=clampi(int((distance+1380.)/TILE),0,terrain.size()-1)
+            var section=clampi(int(-road[k].y/TILE),0,terrain.size()-1)
             var kind=STAGES[stage][section]
-            if kind!=6 and fposmod(distance+1380.,TILE)<modules[kind].turns[-1].end:
-                var n=3 if kind in [3,5] else 1
+            if kind!=6 and fposmod(-road[k].y,TILE)<modules[kind].turns[-1].end:
+                var n=3 if kind in [3,5,9] else 1
                 for j in n:
                     particles.append([road[k]+d.orthogonal()*leaf_rng.randf_range(-139,139)+d*j*26.,Vector2.ZERO,leaf_rng.randf_range(0,6.28),0.,leaf_rng.randf_range(.66,1.28)])
     for i in range(particles.size()-1,-1,-1):
@@ -488,26 +574,6 @@ func _track_life(origin:Vector2):
                 _beam(pt-Vector2(3,0),pt-Vector2(3,73),8,Color("9eaab2"))
                 _beam(pt-Vector2(5,0),pt-Vector2(5,72),2,Color("edf6ff"))
                 draw_rect(Rect2(pt-Vector2(10,9),Vector2(20,13)),GOLD if j%2==0 else Color("ed3e23"))
-        if origin.y-base< -100 or origin.y-base>shape.y+720:continue
-        for s in [-1,1]:
-            for j in 2:
-                var p=Vector2(480+s*223,-base-85-j*312)
-                _beam(p+Vector2(4,3),p+Vector2(s*99+14,34),9,Color(0,0,0,.32))
-                _beam(p,p+Vector2(s*77,0),6,Color("e4eaef"))
-                for k in 14:
-                    var u=k/14.
-                    var angle=timer*5.6-u*5.88+s
-                    var x=p+Vector2(s*(u*77+3),sin(angle)*6)
-                    var color=GOLD if (j+i)%2==0 else MINT
-                    _beam(x,x+Vector2(0,48+4*cos(timer*7-u*7)),6.,color.darkened(.15+.13*sin(angle)))
-                    _beam(x+Vector2(0,15),x+Vector2(0,27),6.,INK)
-            if i==0 and quality>0:
-                for k in (27 if quality==1 else 49):
-                    var p=Vector2(480+s*(228+19*(k%4)), -22-(k/4)*32)
-                    var lift=maxf(0.,sin(6.*timer+k*.73+s))
-                    var col=[MINT,Color.WHITE,GOLD,Color("e82f36")][posmod(k*7,4)]
-                    for j in [-1,1]:_beam(p+Vector2(0,4*j),p+Vector2(-s*(6+9*lift),j*9),3.4,col)
-                    draw_circle(p-Vector2(s*lift*4.,0),6,col)
     _at(origin)
     if daylight==3:
         for j in range(maxi(0,score-1),mini(score+3,turns.size())):
@@ -517,12 +583,51 @@ func _track_life(origin:Vector2):
                 _soft(p,Vector2(519,515),Color(.41,.72,1.,.27))
                 _soft(p,Vector2(86,86),Color(.34,.84,1.,.92))
                 draw_circle(p,8,Color("dcfcff"))
-    if daylight==3 or tunnel>.04:
-        _at(origin+car,facing)
-        for s in [-1,1]:
-            _soft(Vector2(s*41.,-228),Vector2(192,443),Color(.86,.93,1,.31))
-            _soft(Vector2(s*28.,-121),Vector2(78,137),Color(.87,.99,1,.66))
-        _at(origin)
+
+# Dawn, sun, autumn sunset and night. Blend smoothly across tunnel portals.
+func _lamp_level()->float:
+    var ambient=[.50,0.,.66,1.][daylight]
+    return lerpf(ambient,1.,smoothstep(.0,.83,tunnel))
+
+# Beam bottom centre, visible projector and bumper all share the same rigid
+# shell transform, including pitch offset, roll, zoom and screen shake.
+func _projector(side:float,outer:bool)->Vector2:
+    var lens=OUTER_PROJECTOR if outer else INNER_PROJECTOR
+    return Vector2(side*lens.x,lens.y)
+
+func _beam_rect(lens:Vector2,width:float,reach:float)->Rect2:
+    return Rect2(lens.x-width*.5,lens.y-reach,width,reach)
+
+func _lamp_spill():
+    var dark=_lamp_level()
+    if dark<.005 and ride.brake<.018:return
+    var reach=(256.+107.*dark)*(1.-.016*ride.pitch)
+    var red=.30*dark+(.32+.30*dark)*ride.brake
+    for s in [-1,1]:
+        if dark>.005:
+            var inner=_projector(s,false)
+            var outer=_projector(s,true)
+            draw_texture_rect(LOW_BEAM,_beam_rect(inner,184.,reach),false,Color(1.,1.,1.,.47*dark))
+            draw_texture_rect(LOW_BEAM,_beam_rect(outer,133.,reach*.51),false,Color(.92,.97,1.,.24*dark))
+        _soft(Vector2(s*26.,113),Vector2(74,114),Color(1.,.035,.012,red*.76))
+        if quality>0:
+            _soft(Vector2(s*25.,109),Vector2(32,86),Color(1.,.115,.035,red*.58))
+
+# Bright cores are confined to the actual LEDs in paint.gdshader.
+# Only a small amount of diffused light extends outside the lens.
+func _lamp_lenses():
+    var dark=_lamp_level()
+    var red=.12+.34*dark+.49*ride.brake
+    for s in [-1,1]:
+        if dark>.005:
+            _soft(_projector(s,false),Vector2(28.,28.),Color(.78,.89,1.,.42*dark))
+            _soft(_projector(s,true),Vector2(23.,23.),Color(.86,.95,1.,.35*dark))
+        _soft(Vector2(s*25.,85.),Vector2(52,30),Color(1.,.027,.007,red))
+        if ride.brake>.02 or dark>.005:
+            _beam(Vector2(s*15,86.),Vector2(s*33,83.),3.1,Color(1.,.10+.18*ride.brake,.04,red))
+    if ride.brake>.03:
+        _soft(Vector2(0,19),Vector2(27,14),Color(1.,.016,.005,ride.brake*.70))
+        _beam(Vector2(-6,19),Vector2(6,19),2.3,Color(1.,.17,.045,ride.brake))
 
 func _flock():
     if tunnel>.03 or daylight==3 or quality==0:return
@@ -560,6 +665,7 @@ func _ready():
     best.fill(0)
     if config.load(SAVE)==OK:
         muted=bool(config.get_value("forest","muted",false))
+        haptics=clampi(int(config.get_value("controls","haptics",2)),0,HAPTICS.size()-1)
         quality=clampi(int(config.get_value("render","quality",1)),0,2)
         high_rate=bool(config.get_value("render","fast",false))
         var highs=config.get_value("forest","points",[])
@@ -580,7 +686,8 @@ func _ready():
     g.offsets=PackedFloat32Array([0,.25,.58,1])
     g.colors=PackedColorArray([Color.WHITE,Color(1,1,1,.67),Color(1,1,1,.18),Color(1,1,1,0)])
     glow.gradient=g
-    for k in 16:lighting.append(load("res://art/angle%02d.png"%k))
+    for k in 32:lighting.append(load("res://art/angle%02d.png"%k))
+    _load_pennants()
     _lighting_setup()
     _clouds()
     _setup_sound()
@@ -628,16 +735,16 @@ var rpm=0.0
 var spin=0.0
 var modules=[]
 const STAGES=[
-    [0],[1],[2],[3,0],[4,1],[5,3],[6,2],[7,4],
-    [1,6,3],[4,2,7],[5,0,6,1],[7,5,4,3,2],
-    [3,5,0],[2,6,1],[4,3,7],[5,2,4],[1,7,6,0],[6,2,3,5],
-    [7,1,4,6],[0,2,5,3,7],[4,7,1,2],[5,6,2,7],[2,7,4,3,1],[6,3,7,2,5]]
+    [0],[1],[2],[3,0],[4,1],[9,3],[6,2],[7,4],
+    [8,6,3],[4,2,7],[5,0,9,1],[7,5,4,3,2],
+    [3,5,0],[8,6,1],[4,3,7],[5,2,4],[1,7,9,0],[6,2,3,5],
+    [7,1,4,6],[0,2,5,3,7],[4,7,1,2],[9,6,2,7],[2,7,4,3,1],[6,8,7,9,5]]
 const NAMES=[
     "Green Valley", "Rainforest", "Pine Hills", "Autumn Run",
-    "Misty Woods", "Red Maples", "Snow Pass", "Shadow Grove",
-    "River Crossing", "Switchbacks", "Four Seasons", "Forest Finale",
-    "Gold Rush","Glacier Run","Nightfall","Cinder Ridge","Frost Line","Alpine Sprint",
-    "Summit Pass","Endurance","Wild Circuit","Redline","Apex Trial","Grand Prix"]
+    "Misty Woods", "Maple Loop", "Snow Pass", "Shadow Grove",
+    "Sky Loop", "Switchbacks", "Four Seasons", "Forest Finale",
+    "Gold Rush","Clover Pass","Nightfall","Cinder Ridge","Frost Line","Alpine Sprint",
+    "Summit Pass","Endurance","Wild Circuit","Redline Loop","Apex Trial","Grand Prix"]
 var page=0
 var practice=false
 var try_mode=false
@@ -655,7 +762,8 @@ var temp=[0.,0.]
 var track_bus=0
 var echo:AudioEffectDelay
 
-const TILE=7168.0
+const TILE=8192.0
+const MAP_WIDTH=4608.0
 var stage=0
 var medals=[]
 var unlocked=0
@@ -669,6 +777,9 @@ var arc_start=.0
 var cue_lead=.0
 var held=false
 var pointer=-9
+var tilt=preload("res://tilt.gd").new()
+var steering_line=false
+var lane_view=0.
 var error=0.0
 var message=""
 var flash=0.0
@@ -686,28 +797,57 @@ func _load_stage(index:int):
     terrain.clear()
     turns.clear()
     road.clear()
-    heights.clear()
+    crossings.clear()
     for i in sections.size():
         var which=sections[i]
         terrain.append(load("res://art/valley%d.png"%which))
         var section=modules[which]
+        var base=road.size()
+        if not section.crossing.is_empty():
+            var bridge=section.crossing
+            var mid=Vector2(bridge.x,-bridge.y-i*TILE)
+            var across=Vector2.UP.rotated(bridge.angle)
+            var lateral=across.rotated(PI*.5)
+            var corners=PackedVector2Array()
+            var uv=PackedVector2Array()
+            for xy in [Vector2(-1,-1),Vector2(1,-1),Vector2(1,1),Vector2(-1,1)]:
+                var point=mid+across*xy.x*431.+lateral*xy.y*(bridge.half+3.)
+                corners.append(point)
+                uv.append(Vector2((point.x-section.center)/MAP_WIDTH+.5,(point.y+(i+1)*TILE)/(TILE+.9)))
+            crossings.append({"centre":mid,"axis":across,"half":bridge.half,"until":turns.size()+1,
+                "deck":bridge.deck,"index":i,"corners":corners,"uv":uv})
         for p in section.road:
             var y=p[1]+i*TILE
             road.append(Vector2(p[0],-y))
-            heights.append(y)
+
         for t in section.turns:
             var q=t.duplicate()
             for k in ["start","end","y","hy"]:q[k]+=i*TILE
+            q.first=int(q.first)+base
+            q.last=int(q.last)+base
             turns.append(q)
     road.append(Vector2(480,-span))
-    heights.append(span)
+    cursor.build(road)
+    for t in turns:
+        t.entry=cursor.lengths[t.first]
+        t.exit=cursor.lengths[t.last]
+        t.pickup=t.entry+(Vector2(t.x,-t.hy)-road[t.first]).dot(Vector2.UP.rotated(t.inc))
     _set_backdrop()
     _quality()
     _reset()
 
 func _reset():
+    _reset_steering()
+    ride=Chassis.new()
     sim=preload("res://dynamics.gd").new()
     sim.configure(stage)
+    cursor.reset()
+    preview_offset=Vector2.ZERO
+    follow_target=Vector2.ZERO
+    bridge_signs.clear()
+    under_deck=0.
+    cue_locked=false
+    lane_view=0.
     bank=0.
     options=false
     kick=0.
@@ -784,6 +924,9 @@ func _target():
     hub=Vector2(turn.x,-turn.hy)
     side=turn.side
 
+func _tree_density(biome:int)->float:
+    return [1.,.96,.29,.88,.4,.79,.06,.36,.78,.73][biome]
+
 func _set_backdrop():
     for t in tiles:
         remove_child(t)
@@ -792,14 +935,18 @@ func _set_backdrop():
     for i in range(-1,terrain.size()+1):
         var idx=posmod(i,terrain.size())
         var t=_layer(terrain[idx],preload("res://flow.gdshader"),-4)
-        t.material.set_shader_parameter("gorge",STAGES[stage][idx]==6)
+        var biome=STAGES[stage][idx]
+        t.material.set_shader_parameter("shade_map",DAPPLE)
+        t.material.set_shader_parameter("trees",_tree_density(biome))
+        t.material.set_shader_parameter("sun_gain",SUN_GAIN[daylight])
+        t.material.set_shader_parameter("tile_origin",Vector2(modules[biome].center-MAP_WIDTH*.5,-(i+1)*TILE))
         t.material.set_shader_parameter("light",sky_tint)
         t.centered=false
         tiles.append(t)
 
 func _camera(dt:float):
     var old_view=view
-    var dx=sin(sim.heading)
+    var dx=sin(sim.heading+.23*sim.steer_angle)
     var speed=smoothstep(4,51,sim.speed)
     var pull=clampf(absf(sim.load_side)*.48,0,1)
     var load=clampf(sim.load_side*.41,-1,1)
@@ -808,21 +955,58 @@ func _camera(dt:float):
     var target=1.052-.225*speed+.079*pull-.082*nitro-.036*kick-.027*smoothstep(0.,9.,sim.speed)
     bank=lerpf(bank,-deg_to_rad(3.65)*clampf(sim.load_side*.45,-1,1),1.-exp(-dt*6.4))
     jolt=move_toward(jolt,0.,dt*31.)
-    zoom_level=lerpf(zoom_level,target,1-exp(-dt*5.4))
-    var margin=clampf((hub.x-car.x)*.18,-72,72)*(1-smoothstep(0,615,_remaining()))
-    var x=480-car.x-dx*(156+speed*82)-margin-line_shift
-    view.x=lerpf(view.x,x,1-exp(-dt*(11.5-3.45*pull)))
-    var goal=shape.y*(.635+.049*speed-.071*absf(dx)-.042*pull)-car.y
-    view.y=lerpf(view.y,goal,1-exp(-dt*10.5))
+    var delta=hub-car
+    var approach=0.
+    if score<turns.size():
+        approach=1. if hooked else 1.-smoothstep(100.,970.,_remaining())
+        var fit=minf(1.0,665./(turn.radius+66.))
+        target=lerpf(target,minf(target,fit),approach)
+    zoom_level=lerpf(zoom_level,target,1.-exp(-dt*5.8))
+    # Frame the pair, preserving lookahead on the straights. The view offset
+    # follows the chassis instead of reversing abruptly when the loop heads south.
+    var unit=Vector2.UP.rotated(sim.heading+.23*sim.steer_angle)
+    var lane=0. if hooked else clampf(_lane_offset(),-90.,90.)*.48
+    lane_view=lerpf(lane_view,lane,1.-exp(-dt*6.))
+    var look=Vector2(-dx*(156.+speed*72.)-line_shift+lane_view,shape.y*(.03+.032*speed))
+    var pair=Vector2(-.448*delta.x-unit.x*72.,-.44*delta.y-unit.y*140.-shape.y*.104)
+    var goal=look.lerp(pair,approach)
+    var centre=Vector2(480.,shape.y*.61)
+    var screen=centre+goal.rotated(bank)*zoom_level
+    var car_top=safe+301.
+    var car_bottom=_hud_limit()-209.
+    screen.x=clampf(screen.x,130.,830.)
+    screen.y=clampf(screen.y,car_top,car_bottom)
+    if approach>.001:
+        var projected=delta.rotated(bank)*zoom_level
+        var aim=screen+projected
+        var correction=aim.clamp(Vector2(111.,safe+266.),Vector2(849.,_hud_limit()-178.))-aim
+        screen+=correction*approach
+        screen=screen.clamp(Vector2(126.,car_top),Vector2(834.,car_bottom))
+    # Smooth the constrained target, not the car. A new anchor can be on
+    # the opposite side of the screen on the frame the cable lets go.
+    var response=1.-exp(-dt*16.)
+    follow_target=follow_target.lerp(screen-centre,response)
+    preview_offset=preview_offset.move_toward(preview_offset.lerp(follow_target,response),dt*1190.)
+    view=centre+preview_offset.rotated(-bank)/zoom_level-car
     var section=clampi(floori(-car.y/TILE),0,terrain.size()-1)
     var center=modules[STAGES[stage][section]].center
-    view.x=clampf(view.x,480-center-887,480-center+887)
+    var extent=MAP_WIDTH*.5-(485.+shape.y*.066)/zoom_level
+    view.x=clampf(view.x,480-center-extent,480-center+extent)
+    under_deck=0.
+    for bridge in crossings:
+        if not _is_below(bridge):continue
+        var offset=car-bridge.centre
+        if absf(offset.dot(bridge.axis))<430.:
+            var h=bridge.half
+            under_deck=maxf(under_deck,1.-smoothstep(h-75.,h+93.,absf(offset.cross(bridge.axis))))
     motion=Vector2.ZERO if dt>.2 else motion.lerp(((view-old_view)/maxf(dt,.00001)).limit_length(1020),minf(1,dt*15))
+    lamp_origin=0.
     var active_y=-car.y-section*TILE
     var which=STAGES[stage][section]
     tunnel=0.0
     if which in [1,3,5,6]:
         var start=modules[which].turns[-1].end+246
+        lamp_origin=section*TILE+start+65.
         tunnel=smoothstep(start-95,start+145,active_y)*(1-smoothstep(TILE-695,TILE-477,active_y))
     _scene_pose()
 
@@ -830,16 +1014,18 @@ func _scene_pose():
     var focus=Vector2(480,shape.y*.61)
     frame_tf=Transform2D(bank,Vector2.ONE*zoom_level,0.,focus-focus.rotated(bank)*zoom_level)
     shake_xy=Vector2(sin(timer*116),sin(timer*97))*shake+Vector2.DOWN.rotated(facing)*sin(timer*105)*jolt
-    var travel=motion.rotated(bank)*.0039 if phase==Mode.RUN else Vector2.ZERO
+    if phase==Mode.RUN:
+        shake_xy+=Vector2(ride.rim_hit*sin(timer*98.)*2.1,ride.road_noise*.56+ride.grip_hit*sin(timer*57.)*1.63)
+    var travel=motion.rotated(bank)*(.0029+.00165*smoothstep(12.,50.,sim.speed)) if phase==Mode.RUN else Vector2.ZERO
     _light_pose()
     for k in tiles.size():
         var i=k-1
         var piece=modules[STAGES[stage][posmod(i,terrain.size())]]
-        var at=Vector2(piece.center-1600,-(i+1)*TILE)+view+shake_xy
+        var at=Vector2(piece.center-MAP_WIDTH*.5,-(i+1)*TILE)+view+shake_xy
         var t=tiles[k]
         t.rotation=bank
         t.position=frame_tf*at
-        t.scale=Vector2(3200,TILE+.9)*zoom_level/t.texture.get_size()
+        t.scale=Vector2(MAP_WIDTH,TILE+.9)*zoom_level/t.texture.get_size()
         t.visible=t.position.y<=shape.y+250 and t.position.y+(TILE+1)*zoom_level> -250
         if t.visible:t.material.set_shader_parameter("flow",travel)
     _atmosphere(clampi(floori(-car.y/TILE),0,terrain.size()-1))
@@ -849,10 +1035,11 @@ func _at(p:Vector2,a:=0.0):
 
 func _remaining():
     if score>=turns.size():return 9999.0
-    return (hub-car).dot(Vector2.UP.rotated(turn.inc))
+    return turn.pickup-cursor.distance
 
 func _persist():
     if not can_save:return
+    config.set_value("controls","haptics",haptics)
     config.set_value("render","quality",quality)
     config.set_value("render","fast",high_rate)
     config.set_value("forest","medals",medals)
@@ -869,6 +1056,7 @@ func _play(key:String,db:float,pitch:=1.0):
 
 func _pause():
     if phase!=Mode.RUN:return
+    _reset_steering()
     phase=Mode.PAUSE
     held=false
     pointer=-9
@@ -876,6 +1064,7 @@ func _pause():
     queue_redraw()
 
 func _resume(id:int):
+    _centre_phone()
     phase=Mode.RUN
     if hooked:
         held=true
@@ -886,6 +1075,7 @@ func _resume(id:int):
     queue_redraw()
 
 func _map():
+    _reset_steering()
     page=int(stage/12.0)
     try_mode=practice
     phase_before_map=phase
@@ -907,9 +1097,27 @@ func _notification(what):
         elif phase==Mode.PAUSE:_reset()
         else:get_tree().quit()
 
+func _lane_offset()->float:
+    if score>=turns.size():return car.x-480.
+    return (car-Vector2(turn.sx,-turn.start)).dot(Vector2.RIGHT.rotated(turn.inc))
+
+func _hud_limit()->float:
+    return shape.y-bottom-clampf(shape.y*.134,254.,286.)
+
+func _reset_steering():
+    tilt.reset()
+    steering_line=false
+
+func _centre_phone():
+    steering_line=false
+    tilt.calibrate(Input.get_gravity(),Input.get_accelerometer())
+
 func _input(e):
     if e is InputEventScreenTouch:
-        _button(e.pressed,to_local(e.position),e.index)
+        if e.canceled and e.index==pointer and hooked:
+            _pause()
+        else:
+            _button(e.pressed and not e.canceled,to_local(e.position),e.index)
     elif e is InputEventMouseButton and e.button_index==MOUSE_BUTTON_LEFT and e.device!=-1:
         _button(e.pressed,to_local(e.position),-1)
     elif e is InputEventKey and not e.echo:
@@ -990,6 +1198,7 @@ func _button(press:bool,p:Vector2,id:int):
         return
     if held:return
     if phase==Mode.READY:
+        _centre_phone()
         phase=Mode.RUN
         _play("rev",-5.0,.791)
     pointer=id
@@ -1004,39 +1213,49 @@ func _try_attach():
     var ahead=Vector2.UP.rotated(sim.heading)
     var line=hub-car
     # Pressing early queues a single catch. The post must be on the correct side.
-    if -car.y<begin-129 or ahead.dot(line)>1.3 or ahead.cross(line)*side<90:return
-    if -car.y>apex+55 or line.length()>turn.radius+151:return
+    if cursor.distance<turn.entry-129. or ahead.dot(line)>1.3 or ahead.cross(line)*side<90.:return
+    if _remaining() < -133. or line.length()>turn.radius+151.:return
+    steering_line=false
     sim.attach(hub,turn.radius,side)
     turn_peak=0
     turn_edge=0
     near_edge=0.
     last_side=side
     sim.oversteer=0.
-    shake=4.2
-    if OS.has_feature("android"):Input.vibrate_handheld(12)
+    shake=2.35
+    _buzz(13,.54,true)
+    ride.pulse_after=.115
     error=-absf(turn.out-turn.inc)+side*wrapf(sim.heading-turn.inc,-PI,PI)
     hooked=true
     # Match the cue to the time left in the turn, including boost speed.
     arc_start=maxf(.01,-error)
-    # Predict the ideal release time using the actual winch, roll and tire drag.
-    # Prediction affects the prompt only. It cannot detach or steer the car.
+    cue_locked=false
+    release_at=arc_start*sim.arm/maxf(1.,sim.speed*sim.units)
+    cue_lead=(.2083 if stage<12 else .1583)*sim.speed*sim.units/sim.arm
+    cue=false
+    _play("latch",-20)
+    if sim.speed>15:_play("valve",-23,1.14)
+    _spray(car+line.normalized()*38,10)
+
+# Predict once, near the exit, using the same fixed steps as the live car.
+# The arm angle accumulates beyond 180 degrees even when heading wraps.
+func _predict_exit():
     var probe=sim.duplicate_sim()
     var lead=error
     var step=1./120.
     var n=nitro
     var b=burst
-    while lead<0. and probe.contact<4.:
+    for i in 100:
         b=maxf(0,b-step)
         n=move_toward(n,1. if b>0 else 0.,step*5.2)
         probe.advance(step,sim.limit+n*5.7)
         lead+=absf(probe.yaw_speed)*step
+        if lead>=0.:break
+    if lead<0.:return
     var ideal=probe.contact-lead/maxf(.1,absf(probe.yaw_speed))
     release_at=maxf(.001,ideal-(.20 if stage<12 else .15)-.0083)
-    cue_lead=arc_start*(1.-release_at/maxf(ideal,.01))
-    cue=false
-    _play("latch",-20)
-    if sim.speed>15:_play("valve",-23,1.14)
-    _spray(car+line.normalized()*38,10)
+    cue_lead=(ideal-release_at)*absf(probe.yaw_speed)
+    cue_locked=true
 
 func _release():
     var win=_window()
@@ -1055,11 +1274,14 @@ func _release():
         perfect+=1
         bars+=1
     else:bars=0
+    if good and bars<3:
+        _buzz(10,.33,true)
+        ride.release_after=.077
     if bars>=3:
-        burst=.94 if absf(turn.out)<.001 else .42
+        burst=.94 if absf(wrapf(turn.out,-PI,PI))<.001 else .42
         _play("boost",-12)
         _play("blast",-10)
-        _buzz(56,.77)
+        _buzz(56,.85,true)
         shake=8.5
         bars=0
     _play("ping",-19 if good else -23,1.18 if good else .91)
@@ -1071,6 +1293,7 @@ func _release():
     _target()
 
 func _award():
+    _reset_steering()
     stars=1+int(perfect*2>=turns.size())+int(perfect*5>=turns.size()*4)
     if not practice:
         best[stage]=maxi(best[stage],points)
@@ -1090,11 +1313,20 @@ func _drive(dt:float):
     burst=maxf(0,burst-dt)
     nitro=move_toward(nitro,1.0 if burst>0 else 0.0,dt*5.2)
     sim.oversteer=smoothstep(.07,.315,error)*smoothstep(62.,151.,sim.limit*3.6) if hooked else 0.
+    # Neutral runs keep their original physics. The cable alone owns each bend.
+    # Once the player tilts on a straight, levelling out selects its centre.
+    if not hooked and sim.free_time>.12 and absf(tilt.axis)>.016:
+        steering_line=true
+    if not hooked and steering_line:
+        sim.steer(tilt.axis,true,_lane_offset(),turn.inc if score<turns.size() else 0.,_remaining())
+    else:
+        sim.steer(0.,false,0.,0.,0.)
     sim.advance(dt,sim.limit+nitro*5.7)
     exit_push=move_toward(exit_push,0,dt*2.8)
     car=sim.position
     facing=sim.body_yaw
     velocity=sim.speed*sim.units
+    cursor.update(car)
     var axle=Vector2.UP.rotated(facing)*45
     var edge=maxf(_clearance(car+axle),_clearance(car-axle))
     near_edge=edge
@@ -1108,22 +1340,24 @@ func _drive(dt:float):
         error+=absf(sim.yaw_speed)*dt
         turn_peak=maxf(turn_peak,absf(sim.drift))
         turn_edge=maxf(turn_edge,edge)
-        if sim.contact>=release_at and not cue:
+        if not cue_locked and -error<=absf(sim.yaw_speed)*.46:_predict_exit()
+        if cue_locked and sim.contact>=release_at and not cue:
             cue=true
-            if OS.has_feature("android"):Input.vibrate_handheld(18)
+            _buzz(19,.69,true)
         if error>_window()+.23:
             _impact("Release sooner on the next try.")
             return
-    elif score<turns.size() and (-car.y>apex+55 or _remaining()< -133):
+    elif score<turns.size() and _remaining()< -133.:
         _impact("You missed the turn.")
         return
-    if -car.y>=finish and score==turns.size():_award()
+    if cursor.distance>=cursor.end_distance and score==turns.size():_award()
     release_fade=maxf(0,release_fade-dt)
     flash=maxf(0,flash-dt)
 
 func _impact(reason:String):
+    _reset_steering()
     crash_reason=reason
-    crash_v=Vector2.UP.rotated(sim.heading)*sim.speed*sim.units
+    crash_v=Vector2.UP.rotated(sim.heading+sim.steer_angle)*sim.speed*sim.units
     spin=signf(sim.yaw_speed+.001)*minf(2.3,.21*sim.speed)
     phase=Mode.CRASH
     shake=minf(18,sim.speed*1.6)
@@ -1134,7 +1368,7 @@ func _impact(reason:String):
     nitro=0
     _spray(car+Vector2.UP.rotated(facing)*59,32)
     _play("impact",-10)
-    if OS.has_feature("android"):Input.vibrate_handheld(72)
+    _buzz(72,1.,true)
 
 func _physics_process(dt):
     if phase in [Mode.PAUSE,Mode.MAP] or options:return
@@ -1153,10 +1387,12 @@ func _physics_process(dt):
         shake=move_toward(shake,0,dt*54)
         if age>.67:phase=Mode.RESULT
     else:
+        tilt.step(dt,Input.get_gyroscope(),Input.get_gravity(),Input.get_accelerometer())
         var steps=maxi(1,ceili(dt*120.-.0001))
         for i in steps:
             _drive(dt/steps)
             if phase!=Mode.RUN:break
+        if phase==Mode.RUN:_feedback(dt)
         _trail(dt)
         _outdoor(dt)
         _camera(dt)
@@ -1165,22 +1401,7 @@ func _physics_process(dt):
     queue_redraw()
 
 func _clearance(p:Vector2)->float:
-    var q=p
-    var i=clampi(heights.bsearch(-q.y),1,road.size()-1)
-    var best=INF
-    # Exact closest point on local segments, with a bounded search by vertical separation.
-    for dir in [-1,1]:
-        var j=i-1 if dir<0 else i
-        while j>=0 and j<road.size()-1:
-            var a=road[j]
-            var b=road[j+1]
-            var dd=q.y-(b.y if dir<0 else a.y)
-            if dd*dd>best:break
-            var l=b-a
-            var v=(q-a).dot(l)/l.length_squared()
-            best=minf(best,q.distance_squared_to(a+l*clampf(v,0,1)))
-            j+=dir
-    return sqrt(best)
+    return cursor.clearance(p)
 
 func _setup_sound():
     track_bus=AudioServer.bus_count
@@ -1233,14 +1454,14 @@ func _trail(dt):
     var friction=clampf(sim.slip_power,0,1)
     if friction>.21 and sim.speed>3 and absf(sim.rear_slip)>.077:
         if last_mark!=Vector2.ZERO and last_mark.distance_to(l)>3:
-            marks.append([last_mark,l,last_mark+track_span,l+span_vec*2,sim.scrub[2],timer,sim.scrub[3]])
+            marks.append([last_mark,l,last_mark+track_span,l+span_vec*2,sim.scrub[2],timer,sim.scrub[3],fposmod(ride.travel_m*42.,64.)])
         last_mark=l
         track_span=span_vec*2
     else:last_mark=Vector2.ZERO
     var emit=rear.distance_to(last_trail)>[17.5,9.3,7.][quality]
     if emit:last_trail=rear
-    var back=Vector2.DOWN.rotated(sim.heading)
-    var lateral=Vector2.RIGHT.rotated(sim.heading)
+    var back=Vector2.DOWN.rotated(sim.heading+sim.steer_angle)
+    var lateral=Vector2.RIGHT.rotated(sim.heading+sim.steer_angle)
     var rate=clampf(sim.speed/42.,.25,1.25)
     for j in 2:
         var s=j*2-1
@@ -1251,7 +1472,7 @@ func _trail(dt):
         var xy=rear+axle*(s*43.)
         var wind=back*randf_range(45.,118.)*rate+lateral*(randf_range(-14,14)-sim.load_side*31.+s*43.)
         if power>.026:
-            smoke.append([xy,wind,0.,power,randi()%4,randf()*TAU,s*randf_range(1.,3.2),randf_range(.84,1.14),rate])
+            smoke.append([xy,wind,0.,power,randi()%4,randf()*TAU,s*randf_range(1.,3.2),randf_range(.84,1.14),rate,temp[j],s])
         if near_edge>65 and _clearance(xy)>131.:
             dust.append([xy,wind*1.36,0.,randf_range(.35,.64),randi()%4])
     heat=(temp[0]+temp[1])*.5
@@ -1268,6 +1489,10 @@ func _particles(dt:float):
     for i in range(smoke.size()-1,-1,-1):
         var f=smoke[i]
         f[1]=f[1].rotated(sin(f[2]*9.+f[5])*dt*f[6]*1.48)*(1.-dt*1.3)
+        if quality>0 and f[2]<.48:
+            # Short-lived wake carried by the car, with counter-rotating vortices.
+            var wake=(1.-f[2]/.48)*f[8]
+            f[1]+=Vector2(f[10]*cos(13.*f[2])*88.,60.).rotated(sim.heading)*dt*wake
         f[0]+=f[1]*dt
         f[2]+=dt
         if f[2]>=f[7]:smoke.remove_at(i)
@@ -1295,9 +1520,9 @@ func _front_wheels(center:Vector2):
     for s in [-1,1]:
         var steer=sim.rack*(1.0+.066*s*signf(sim.rack))
         var pivot=center+Vector2(34.4*s,-57).rotated(facing)
-        _at(pivot+Vector2(3,5),facing+steer)
-        _soft(Vector2.ZERO,Vector2(42,65),Color(.02,.015,.04,.86))
-        _at(pivot,facing+steer)
+        var flex=ride.load_at(sim,s,false)-1.
+        var scale_xy=Vector2(1.+flex*.108,1.-flex*.036)
+        draw_set_transform_matrix(frame_tf*Transform2D(facing+steer,scale_xy,0.,pivot))
         draw_colored_polygon(PackedVector2Array([Vector2(-10,-16),Vector2(-7,-20),Vector2(7,-20),Vector2(10,-16),Vector2(10,16),Vector2(7,20),Vector2(-7,20),Vector2(-10,16)]),Color("0a0c11"))
         draw_rect(Rect2(-8,-15,16,30),Color("262831"))
         for j in [-5,0,5]:
@@ -1370,7 +1595,7 @@ func _pits(origin:Vector2,a:float,b:float):
         draw_rect(Rect2(252,yy-117,5,238),accent)
         _soft(Vector2(182,yy+14),Vector2(173,278),Color(.01,.025,.05,.97))
         var tint=[Color(1,.22,.38),Color.WHITE,Color(.3,1,.65),Color(1,.55,.35)][i%4]
-        draw_texture_rect(lighting[0],Rect2(116,yy-103,118,204),false,tint)
+        draw_texture_rect(CAR,Rect2(116,yy-103,118,204),false,tint)
         # Garages, ribbed awnings and slicks stacked under the pit wall.
         draw_rect(Rect2(-31,yy-114,155,239),Color(0,.01,.03,.35))
         draw_rect(Rect2(-52,yy-125,142,242),Color("111c2a"))
@@ -1421,11 +1646,88 @@ func _tube(origin:Vector2,a:float,b:float):
         _beam(Vector2(480,-a-j),Vector2(480,-a-j-65),4,Color(.87,.93,1,.52))
     _brand(origin+Vector2(811,-(a+b)*.5),"NEON   GT",MINT)
 
+const DISTANCE_BOARDS = [
+    preload("res://art/brake_10.png"),preload("res://art/brake_20.png"),preload("res://art/brake_30.png")]
+const GRANDSTANDS = [preload("res://art/tribune_west.png"),preload("res://art/tribune_east.png")]
+const BEACONS = [preload("res://art/beacon_west.png"),preload("res://art/beacon_east.png")]
+const STRIPE = preload("res://art/timing_stripe.png")
+const GRID_DISTANCE = 384.
+var pennants=[[],[]]
+
+func _load_pennants():
+    for k in 2:
+        for i in 8:
+            pennants[k].append(load("res://art/pennant_%s%d.png"%[["west","east"][k],i]))
+
+# The bridge repeats at each terrain seam. Cover each baked audience only once,
+# including the far side of the final bridge where the road texture wraps.
+func _trackside(origin:Vector2):
+    _at(origin)
+    var ambient=sky_tint.lerp(Color.WHITE,.08)
+    for i in range(terrain.size()+1):
+        var centre=Vector2(480,-i*TILE)
+        var screen=frame_tf*(origin+centre)
+        if screen.y< -480. or screen.y>shape.y+490.:continue
+        for k in 2:
+            var side=k*2-1
+            var seat=centre+Vector2(287*side,-10)
+            draw_texture_rect(GRANDSTANDS[k],Rect2(seat-Vector2(106,368),Vector2(212,736)),false,ambient)
+    for distance in [GRID_DISTANCE,finish]:
+        var line=Vector2(480,-distance)
+        var screen=frame_tf*(origin+line)
+        if screen.y< -218. or screen.y>shape.y+180.:continue
+        draw_texture_rect(STRIPE,Rect2(line-Vector2(153,30),Vector2(306,60)),false,sky_tint.lerp(Color.WHITE,.44))
+        for k in 2:
+            var side=k*2-1
+            var gate=line+Vector2(side*178,0)
+            draw_texture_rect(BEACONS[k],Rect2(gate+Vector2(side*75-98,-86),Vector2(196,224)),false,ambient)
+            var f=posmod(floori(timer*10.)+k*3,8) if quality>0 else 0
+            draw_texture_rect(pennants[k][f],Rect2(gate+Vector2(side*57-54,-49),Vector2(108,88)),false,sky_tint.lerp(Color.WHITE,.24))
+            if daylight==3 or quality>0:
+                for j in range(-2,3):
+                    var lamp=gate+Vector2(0,-10+j*14.84)
+                    _soft(lamp,Vector2(28,28),Color(1.,.51,.055,.56 if daylight==3 else .21))
+                    if daylight==3:draw_circle(lamp,3.2,Color("ffe298"))
+
+func _board_position(i:int,metres:int)->Vector2:
+    var t=turns[i]
+    var f=Vector2.UP.rotated(t.inc)
+    var normal=f.orthogonal()*t.side
+    var p=Vector2(t.x,-t.hy)+normal*t.radius-f*metres*sim.units
+    if i>0 and (p-Vector2(turns[i-1].ex,-turns[i-1].end)).dot(f)<140:return Vector2.INF
+    if i==0 and -p.y<515:return Vector2.INF
+    # Keep the face readable from above and allow for its wider footprint on a diagonal.
+    return p+normal*(218.+10.*absf(sin(t.inc*2.)))
+
+# Change the visible direction signs halfway round a crossover, when the
+# bridge is behind the camera. Only the approaching branch needs guidance.
+func _approach_board(i:int)->bool:
+    for bridge in crossings:
+        if bridge.deck<0 or (i!=bridge.until and i!=bridge.until-1):continue
+        var loop=turns[bridge.until-1]
+        var returning=cursor.distance>(loop.entry+loop.exit)*.5
+        return returning==(i==bridge.until)
+    return true
+
+# Keep the measured post position. A partially covered face moves out to
+# the parapet. Posts well inside an underpass are obscured by the deck.
+func _plate_mount(i:int,at:Vector2)->Vector2:
+    for bridge in crossings:
+        var delta=at-bridge.centre
+        if absf(delta.dot(bridge.axis))>535.:continue
+        var across=delta.cross(bridge.axis)
+        if absf(across)>bridge.half+62.:continue
+        if bridge.deck>=0 and i==bridge.until:
+            return at+bridge.axis.orthogonal()*(signf(across)*(bridge.half+16.)-across)
+        var face=signf(across)*(bridge.half+30.)
+        var shift=(face-across)/bridge.axis.x
+        if absf(shift)>3.5*sim.units:return Vector2.INF
+        return at+Vector2.UP*shift
+    return at
+
 func _circuit(origin:Vector2):
-    if origin.y<shape.y+490:
-        for i in 16:
-            for j in 2:
-                draw_rect(Rect2(328+19*i,-394+j*19,19,19),Color("f7f5ea") if (i+j)%2==0 else Color("1f2631"))
+    _trackside(origin)
+    bridge_signs.clear()
     for idx in terrain.size():
         var which=STAGES[stage][idx]
         var piece=modules[which]
@@ -1435,33 +1737,53 @@ func _circuit(origin:Vector2):
         if which in [1,3,5,6]:_tube(origin,a,b)
         else:_pits(origin,a,b)
     for i in range(maxi(0,score-1),mini(score+3,turns.size())):
-        var t=turns[i]
-        var f=Vector2.UP.rotated(t.inc)
-        var hub_pos=Vector2(t.x,-t.hy)
-        var start=hub_pos-f.orthogonal()*(-t.side*t.radius)
-        for metres in [10,20,30]:
-            var p=start-f*metres*sim.units
-            if i>0 and (p-Vector2(turns[i-1].ex,-turns[i-1].end)).dot(f)<140:continue
-            if i==0 and -p.y<515:continue
-            var at=origin+p+f.orthogonal()*t.side*211
-            if at.y< -80 or at.y>shape.y+110:continue
-            _at(at)
-            draw_rect(Rect2(-39,-17,91,57),Color(0,0,0,.29))
-            draw_rect(Rect2(-42,-29,84,53),Color("16202a"))
-            draw_rect(Rect2(-39,-26,78,46),GOLD if metres==10 else Color.WHITE)
-            draw_string(SCORE_FONT,Vector2(-38,10),str(metres),HORIZONTAL_ALIGNMENT_CENTER,76,32,INK)
+        if not _approach_board(i):continue
+        for j in 3:
+            var p=_board_position(i,(j+1)*10)
+            if not p.is_finite():continue
+            var screen=frame_tf*(origin+p)
+            if screen.y< -95. or screen.y>shape.y+95. or screen.x< -114. or screen.x>shape.x+114.:continue
+            var enamel=sky_tint.lerp(Color.WHITE,.61)
+            var mount=_plate_mount(i,p)
+            if not mount.is_finite():continue
+            if mount!=p:
+                bridge_signs.append([mount,j])
+            elif fposmod(-p.y,TILE)<407.:
+                # The bridge has a guardrail instead of a dirt shoulder. Mount
+                # only the face on it, keeping the distance along the road.
+                _at(origin+Vector2(480.-turns[i].side*204.,p.y))
+                _soft(Vector2(3,5),Vector2(110,80),Color(0,0,0,.68))
+                draw_texture_rect_region(DISTANCE_BOARDS[j],Rect2(-37,-24,74,48),Rect2(24,46,264,174),enamel)
+            else:
+                _at(origin+p,wrapf(turns[i].inc,-PI,PI)*.12-turns[i].side*.055)
+                draw_texture_rect(DISTANCE_BOARDS[j],Rect2(-52,-58,144,116),false,enamel)
+    _at(origin)
+
+func _is_below(bridge:Dictionary)->bool:
+    return bridge.deck<0 or score<bridge.until
+
+# Project the baked deck over the lower path, with the same UVs as the landscape.
+# On the return leg both the car and its tyre marks pass over the upper roadway.
+func _deck_cover(origin:Vector2):
+    _at(origin)
+    for bridge in crossings:
+        if not _is_below(bridge):continue
+        var v=car-bridge.centre
+        if absf(v.dot(bridge.axis))>620. or absf(v.cross(bridge.axis))>630.:continue
+        draw_colored_polygon(bridge.corners,Color.WHITE,bridge.uv,terrain[bridge.index])
+    for board in bridge_signs:
+        var p=board[0]
+        if p.distance_to(car)<130.:continue
+        _at(origin+p)
+        _soft(Vector2(4,6),Vector2(113,81),Color(0,0,0,.7))
+        draw_texture_rect_region(DISTANCE_BOARDS[board[1]],Rect2(-37,-24,74,48),Rect2(24,46,264,174),sky_tint.lerp(Color.WHITE,.61))
     _at(origin)
 
 func _overhead(origin:Vector2):
     if tunnel<.005:return
-    _at(origin+car,facing)
-    for s in [-1,1]:
-        _soft(Vector2(s*27,-129),Vector2(97,192),Color(.72,.93,1,.58*tunnel))
-        _soft(Vector2(s*51,-238),Vector2(194,340),Color(.67,.87,1,.32*tunnel))
-        _soft(Vector2(s*27,89),Vector2(62,71),Color(1,.035,.04,.62*tunnel))
     _at(origin)
-    var z=fposmod(-car.y,169)
-    _soft(car,Vector2(271,237),Color(.16,.66,1,(.055+.065*sin(z*.037))*tunnel))
+    var z=fposmod(-car.y-lamp_origin+84.5,169.)-84.5
+    _soft(car,Vector2(271,237),Color(.16,.66,1,(.035+.082*(1.-smoothstep(8.,80.,absf(z))))*tunnel))
 
 func _speed_fx():
     if phase!=Mode.RUN:return
@@ -1505,42 +1827,43 @@ func _draw():
         if absf(i*TILE-origin.y+shape.y*.5)<shape.y*.5+680:_river(Vector2(480,-i*TILE))
     _circuit(origin)
     _track_life(origin)
+    var body=origin+car
+    var shell=body+ride.offset.rotated(facing)
+    _at(shell,facing)
+    _lamp_spill()
+    _at(origin)
     _foliage(origin)
-    # Closed end of the last bridge and finish chequers
-    if origin.y-finish>-220:
-        for i in 16:
-            for j in 3:
-                var c=Color("fdf9e6") if (i+j)%2==0 else Color("1d2230")
-                draw_rect(Rect2(328+i*19,-finish+j*19,19,19),c)
-        for i in [-1,1]:
-            var px=480+i*179
-            _pill(Rect2(px-12,-finish-46,24,142),7,INK)
-            for k in 5:draw_circle(Vector2(px,-finish-28+k*26),7,GOLD)
     for t in turns:
         var h=Vector2(t.x,-t.hy)
-        if h.y+origin.y < -115 or h.y+origin.y>shape.y+115:continue
+        var loc=frame_tf*(h+origin)
+        if loc.y < -115 or loc.y>shape.y+115 or loc.x < -115 or loc.x>shape.x+115:continue
         _puck(h,h.is_equal_approx(hub) and _remaining()<1020 and score<turns.size())
 
     for pair in marks:
         for i in [0,2]:
             var alpha=pair[4+i]*clampf((4.2-(timer-pair[5]))*.58,0,1)
-            _beam(pair[i],pair[i+1],10,Color(.029,.031,.046,.33*alpha))
-            _beam(pair[i],pair[i+1],4,Color(.024,.024,.031,.24*alpha))
-    # Contact occlusion, soft penumbra and an offset, sun-aligned vehicle silhouette.
-    var size=Vector2(129,223)
-    var roll=sim.roll*1.74+jolt*.64*sin(timer*94.)
-    var spring_y=clampf(-sim.longitudinal*.176,-3.2,3.2)+sin(timer*85.)*(engine_thump*1.32+rpm*.39)
-    var body=origin+car
-    _at(body+Vector2(39,29)*(1-.85*tunnel),facing)
-    _soft(Vector2.ZERO,Vector2(189,318),Color(.035,.025,.02,.72))
-    var samples=[1,5,9][quality]
-    for k in samples:
-        var xy=Vector2.RIGHT.rotated(k*TAU/samples)*[2.,8.,9.][quality]
-        draw_texture_rect(CAR,Rect2(-size*.5+xy,size),false,Color(.016,.011,.029,.38/samples))
-    _at(body,facing)
-    _soft(Vector2(0,4),Vector2(166,270),Color(.01,.01,.015,.94))
+            if quality==0:
+                _beam(pair[i],pair[i+1],10,Color(.029,.031,.046,.42*alpha))
+            else:
+                var axis=pair[i+1]-pair[i]
+                var span=axis.length()
+                if span<.01:continue
+                var width=9.6+3.1*alpha
+                _at(origin+pair[i],axis.angle()-PI*.5)
+                draw_texture_rect_region(TREAD,Rect2(-width*.5,-.4,width,span+.8),Rect2(0,pair[7],32,minf(span*2.,60.)),Color(.055,.042,.08,.72*alpha))
+    # Contact patches stay with the tires while the sprung body translates above them.
+    # Project the body once, including skylight occlusion. Contact shadows
+    # track wheel load and steering independently, including inside the tunnel.
+    _at(shell,facing)
+    draw_texture_rect(SHADOW_ATLAS,Rect2(-SHADOW_SIZE*.5,SHADOW_SIZE),false)
     for s in [-1,1]:
-        for ax in [-57,56]:_soft(Vector2(s*34,ax),Vector2(54,73),Color(.01,.01,.01,.78))
+        for ax in [-57,56]:
+            var load=ride.load_at(sim,s,ax>0)
+            var steer=sim.rack*(1.+.066*s*signf(sim.rack)) if ax<0 else 0.
+            var pivot=body+Vector2(s*(34.4 if ax<0 else 35.),ax).rotated(facing)
+            _at(pivot,facing+steer)
+            _soft(Vector2.ZERO,Vector2(42+5*load,62+4*load),Color(.033,.039,.057,.22+.13*load))
+            if quality>0:_soft(Vector2.ZERO,Vector2(27.,46.),Color(.018,.021,.032,.32+.14*load))
     _at(origin)
     for f in smoke:
         var t=f[2]/f[7]
@@ -1555,7 +1878,8 @@ func _draw():
         var halo=clampf(.55+.38*sin(.006*f[0].x+.004*f[0].y+timer*.32),0.,1.)
         col=col.lerp(Color(1.,.82,.61),(.43 if daylight==2 else .13)*halo)
         if daylight==3:col=col.lerp(Color(.46,.63,.81),.66)
-        col.a=.65*opacity
+        col=col.lerp(Color(.67,.69,.74),.37*smoothstep(.35,1.1,f[9])*(1.-tunnel))
+        col.a=(.54+.15*clampf(f[9],0,1))*opacity
         draw_texture_rect(smoke_maps[f[4]],Rect2(-w*.5,-h*.5,w,h),false,col)
         if quality==2:
             draw_texture_rect(smoke_maps[(f[4]+2)%4],Rect2(-w*.64,-h*.72,w*.92,h*.63),false,Color(.98,.91,.83,.27*opacity*halo))
@@ -1569,20 +1893,19 @@ func _draw():
     _at(origin)
     if nitro>.025 or flare>.02:_exhaust()
     if hooked:_wire()
-    _front_wheels(body+Vector2(-roll,spring_y).rotated(facing))
-    var lit=fposmod(facing,TAU)*16/TAU
-    var current=posmod(floori(lit),16)
-    _at(body+Vector2(-roll,spring_y).rotated(facing),facing)
-    draw_texture_rect(lighting[current],Rect2(-size*.5,size),false)
-    draw_texture_rect(lighting[(current+1)%16],Rect2(-size*.5,size),false,Color(1,1,1,lit-floorf(lit)))
+    _front_wheels(body)
+    _at(shell,facing)
+    draw_texture_rect(lighting[current_plate],Rect2(-CAR_SIZE*.5,CAR_SIZE),false)
+    _at(body,facing)
     _rims()
-    for s in [-1,1]:
-        _soft(Vector2(s*26,84),Vector2(32,14),Color(1,.03,.004,.42))
+    _at(shell,facing)
+    _lamp_lenses()
     _at(origin)
     for f in sparks:
         _beam(f[0],f[0]-f[1]*.047,2.1,Color(1,.64,.08,minf(1,f[2]*8)))
     draw_set_transform(Vector2.ZERO)
     _overhead(origin)
+    _deck_cover(origin)
     draw_set_transform(Vector2.ZERO)
     if nitro>.02:
         for i in 12:
@@ -1605,7 +1928,7 @@ func _puck(p:Vector2,live:bool):
         _soft(p,Vector2(147,147),Color(1,.45,.01,.39))
         draw_arc(p,72+strength*3,0,TAU,90,Color(1,.68,.01,.63+.28*strength),2.2,true)
         if hooked and not cue:
-            var pct=clampf(1.-sim.contact/maxf(.001,release_at),.002,1.)
+            var pct=clampf((-error-cue_lead)/maxf(.001,arc_start-cue_lead),.002,1.)
             draw_arc(p,67,0,TAU,90,Color(0,0,0,.4),7,true)
             draw_arc(p,67,-PI*.5,-PI*.5+TAU*pct,90,GOLD,7,true)
         if hooked and cue:
@@ -1709,7 +2032,7 @@ func _stage_no():
 
 func _weather():
     var kind=STAGES[stage][clampi(floori(-car.y/TILE),0,terrain.size()-1)]
-    var autumn=kind in [3,5]
+    var autumn=kind in [3,5,9]
     var snow=kind==6
     var mist=kind in [1,4,7]
     if mist:
@@ -1750,7 +2073,7 @@ func _hud():
     draw_rect(Rect2(484,y-21,2,32),Color("52606f"))
     _caption(SCORE_FONT,"%d / %d" % [score,turns.size()],569,y-6,32,148,GOLD)
     _pill(Rect2(336,y+27,285,5),2,Color(.4,.5,.5,.45))
-    var progress=clampf((-car.y-212)/(finish-212),0,1)
+    var progress=clampf((cursor.distance-212)/(cursor.end_distance-212),0,1)
     if progress>.02:_pill(Rect2(336,y+27,285*progress,5),2,GOLD)
 
     if phase==Mode.READY:_settings_key(Vector2(830,y))
@@ -1776,8 +2099,8 @@ func _hud():
         _stripes(188,py-326,30,GOLD)
         _stripes(737,py-326,30,GOLD)
         _title(NAMES[stage],480,py-326,69,484,GOLD)
-        _caption(BODY,"Practice  /  %d km/h"%sim.LIMITS[stage] if practice else "Hold to drift.",480,py-254,32,616,MINT if practice else Color.WHITE)
-        _caption(BODY,"Release when the ring turns white.",480,py-208,30,610,Color("dae5ed"))
+        _caption(BODY,"Tilt to steer  /  %d km/h"%sim.LIMITS[stage] if practice else "Tilt left or right to steer.",480,py-254,32,616,MINT if practice else Color.WHITE)
+        _caption(BODY,"Hold to drift. Release on white.",480,py-208,30,610,Color("dae5ed"))
         _pill(Rect2(282,py-133,396,94),42,Color("101a28f2"))
         _title("Stage select",480,py-86,40,355)
     elif phase==Mode.RUN:
@@ -1792,11 +2115,11 @@ func _hud():
         if score==turns.size():hint="Final stretch"
         elif hooked and cue:hint="Release!"
         elif stage<2 and hooked:hint="Hold"
-        elif stage<2 and not held and _remaining()<490:hint="Hold now"
+        elif not held and (stage<2 or steering_line) and _remaining()<490:hint="Hold now"
         if hint!="":
             var urgent=cue and hooked
-            _pill(Rect2(318,py-186,324,91),43,GOLD if urgent else INK)
-            _title(hint,480,py-141,48 if urgent else 43,285,INK if urgent else Color.WHITE)
+            _pill(Rect2(318,py-147,324,91),43,GOLD if urgent else INK)
+            _title(hint,480,py-102,48 if urgent else 43,285,INK if urgent else Color.WHITE)
     if phase==Mode.MAP:_draw_map()
     elif phase in [Mode.PAUSE,Mode.RESULT,Mode.WIN]:_panel()
     if phase==Mode.PAUSE:_settings_key(Vector2(480,shape.y*.5-475))
@@ -1858,7 +2181,7 @@ func _draw_map():
         var r=_tile_rect(i)
         var c=r.get_center()
         var open=try_mode or i<=unlocked
-        var accent=Color(["b5df53","49d797","a0e354","ffb649","5bd6bc","ff8751","b3e2ff","5ac785"][STAGES[i][0]])
+        var accent=Color(["b5df53","49d797","a0e354","ffb649","5bd6bc","ff8751","b3e2ff","5ac785","c7dd56","ff9e54"][STAGES[i][0]])
         if i==stage:_pill(r.grow(4),35,GOLD)
         _pill(r,31,Color("213646") if open else Color("152737"))
         _title("%02d"%(i+1),c.x-95,c.y-84,34,66,accent if open else Color("99acba"))
@@ -1868,7 +2191,7 @@ func _draw_map():
         for n in range(0,v.size(),12):
             var p=v[n]
             if p[1]<500 or p[1]>TILE-730:continue
-            path.append(c+Vector2((p[1]-3400)*.030,(p[0]-modules[STAGES[i][0]].center)*.031-29))
+            path.append(c+Vector2((p[1]-TILE*.5)*.032,(p[0]-modules[STAGES[i][0]].center)*.028-26))
         draw_polyline(path,Color("0a141e"),18,true)
         draw_polyline(path,accent if open else Color("516675"),8,true)
         draw_circle(path[0],8,accent if open else Color("516675"),true,-1,true)

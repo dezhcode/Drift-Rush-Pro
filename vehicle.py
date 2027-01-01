@@ -141,20 +141,106 @@ for s in [-1,1]:
     slab(22*s,39,28,8,2,1,carbon)
     slab(22*s,42,28,8,2,1,carbon)
 mesh("10 | Number 07 and aero fins")
+# 0.11. Keep the 07 race livery, but give the silhouette and glass their own highlights.
+from mathutils import Matrix
+sc.render.resolution_x=288
+sc.render.resolution_y=498
+sc.cycles.samples=36
+sc.cycles.max_bounces=3
+sc.cycles.glossy_bounces=2
+sc.cycles.use_adaptive_sampling=True
+sc.cycles.adaptive_threshold=.055
+sc.cycles.adaptive_min_samples=9
+sc.render.filter_size=1.35
+sc.render.use_persistent_data=True
+tungsten=mat('Satin tungsten','62697b',.35,.67)
+gasket=mat('Panel reveals','20190e',.51,.05)
+ice=mat('LED guide','ddfbff',.19,.25,.6,1.35)
+trim=mat('Ivory coachline','fff5cc',.23,.25)
+def strip(label,pts,width,m):
+    geo=bpy.data.curves.new(label,'CURVE')
+    geo.dimensions='3D';geo.bevel_depth=width;geo.bevel_resolution=2
+    spline=geo.splines.new('POLY');spline.points.add(len(pts)-1)
+    for v,p in zip(spline.points,pts):v.co=(*p,1)
+    ob=bpy.data.objects.new(label,geo);sc.collection.objects.link(ob)
+    geo.materials.append(mats[m])
+# Twin projector housings, swept DRLs, carbon blade and corner canards
+for s in [-1,1]:
+    ell('Lamp pocket',(s*29.7,77,22.7),(5.2,12.1,3.8),carbon,s*.68)
+    ell('Optical reflector',(s*29.7,77,24),(3.8,10.6,3),tungsten,s*.68)
+    for j in [-1,1]:
+        ell('Projector',(s*(29.8+j*2.35),77-j*3,26.8),(2.3,2.4,.94),ice)
+    strip('Blade DRL',[(s*36,70,25),(s*34,75,27.2),(s*29,81,27.2),(s*23,85,24.7)],.82,ice)
+    strip('Bonnet seam',[(s*28,39,28),(s*30,55,26.6),(s*27,70,25.9),(s*21,79,23.5)],.34,gasket)
+    strip('Shoulder line',[(37*s,-69,31.2),(39*s,-49,30.2),(34*s,-22,30.7),(34*s,11,28.6),(38*s,33,28.2)],.42,trim)
+    strip('Door joint',[(33*s,-31,30.8),(37.7*s,-36,28.8),(40*s,-38,24)],.38,gasket)
+    strip('Sill fin',[(42*s,-45,10),(43*s,-26,11),(42*s,24,11),(40*s,35,10)],1.05,carbon)
+    ell('Aero mirror cap',(s*45,21,33),(5.25,3.05,2),carbon,-s*.23)
+    strip('Mirror indicator',[(43*s,23.5,34),(48*s,22.6,34)],.45,trim)
+    for j in range(3):
+        y=49+4.1*j
+        ell('Hood extractor',(s*21.6,y,28.4-j*.29),(5.95,1.42,.84),carbon,s*.13)
+        strip('Extractor lip',[(s*16.4,y-.3,28.7-j*.25),(s*26.7,y+1,28.25-j*.28)],.31,tungsten)
+    for j in range(2):
+        ell('Rear quarter inlet',(s*(37-j*2.6),-50,31.4),(1.1,7.8,.66),carbon,-s*.06)
+    strip('Quarter glass gasket',[(s*27,-56,34),(s*29,-34,47.2),(s*29,10,48),(s*29,36,32)],.61,carbon)
+    strip('Wing stay',[(s*29,-79,38.2),(s*27,-67,36)],1,metal)
+    strip('Rear light bar',[(s*13,-89.1,24.25),(s*29,-88,25.2),(s*36,-83,25.6)],1.05,red)
+    for j in range(3):slab(s*(5+j*4),-90,7,1.35,7,6,carbon)
+    for x,y,z in [(17,68,26.8),(32,-67,31.5)]:
+        cyl(s*x,y,z,1.35,.6,metal,16);cyl(s*x,y,z+.6,.67,.34,silver,12)
+strip('Windscreen seal',[(-27,36,32),(-20,41,31),(0,44.5,30.2),(20,41,31),(27,36,32)],.7,carbon)
+strip('Wing highlight',[(-38,-72.6,39.4),(0,-72.6,39.4),(38,-72.6,39.4)],.47,tungsten)
+strip('Front splitter lip',[(-33,83,10),(-27,89,10),(0,91,9),(27,89,10),(33,83,10)],1.24,carbon)
+mesh('11 | Lamp details and rear diffuser')
+# Directional carbon weave and small-scale ambient occlusion baked in the colour plates.
+for i in [lemon,gold,metal,carbon,glass,amber]:
+    tree=mats[i].node_tree
+    def node(t):return tree.nodes.new('ShaderNode'+t)
+    shader=tree.nodes.get('Principled BSDF')
+    if i in (lemon,gold):
+        shader.inputs['Coat Weight'].default_value=.68
+        shader.inputs['Coat Roughness'].default_value=.135
+    if i==glass:
+        shader.inputs['Base Color'].default_value=rgb('102441')
+        shader.inputs['Coat Weight'].default_value=.72
+        shader.inputs['Coat Roughness'].default_value=.13
+    ao=node('AmbientOcclusion');ao.inputs['Distance'].default_value=9;ao.samples=4
+    mix=node('MixRGB');mix.blend_type='MULTIPLY';mix.inputs[0].default_value=.72
+    mix.inputs[1].default_value=shader.inputs['Base Color'].default_value
+    tree.links.new(ao.outputs['Color'],mix.inputs[2])
+    if i==carbon:
+        co=node('TexCoord');wave=node('TexChecker')
+        wave.inputs['Color1'].default_value=rgb('0b0f18')
+        wave.inputs['Color2'].default_value=rgb('242a36')
+        wave.inputs['Scale'].default_value=.86
+        tree.links.new(co.outputs['Object'],wave.inputs['Vector'])
+        tree.links.new(wave.outputs[0],mix.inputs[1])
+    tree.links.new(mix.outputs[0],shader.inputs['Base Color'])
 sc.render.filepath='//Racer.png'
 save('Racer')
-# Steerable front assemblies get their own top view tread in Godot.
 for pivot in pivots:
     for child in pivot.children:child.hide_render=True
+sc.render.resolution_x=246;sc.render.resolution_y=424
 shoot('DriftRush/art/coupe')
-
-# Directional sun and side softboxes move relative to the body for a 16-sample light field
-from mathutils import Matrix
+sc.render.resolution_x=288;sc.render.resolution_y=498
 lights=[(ob,ob.matrix_world.copy()) for ob in sc.objects if ob.type=='LIGHT']
-sc.cycles.samples=22
-sc.render.resolution_x=184
-sc.render.resolution_y=318
-for k in range(16):
-    for ob,matx in lights:
-        ob.matrix_world=Matrix.Rotation(k*2*pi/16,4,'Z') @ matx
+for k in range(32):
+    for ob,matx in lights:ob.matrix_world=Matrix.Rotation(k*2*pi/32,4,'Z') @ matx
     shoot('DriftRush/art/angle%02d'%k)
+# Raw, unlit object-space normal XY, packed surface code (glass, lacquer, LEDs).
+sc.view_settings.view_transform='Raw'
+sc.render.dither_intensity=0.
+sc.cycles.samples=12
+for i,m in enumerate(mats):
+    tree=m.node_tree
+    output=next(n for n in tree.nodes if n.type=='OUTPUT_MATERIAL')
+    normal=tree.nodes.new('ShaderNodeNewGeometry')
+    pack=tree.nodes.new('ShaderNodeVectorMath');pack.operation='MULTIPLY_ADD'
+    pack.inputs[1].default_value=(.5,-.5,0.)
+    code=1.0 if i==glass else .66 if i in (lemon,gold,amber) else .34 if i==red else .0
+    pack.inputs[2].default_value=(.5,.5,code)
+    tree.links.new(normal.outputs['Normal'],pack.inputs[0])
+    emit=tree.nodes.new('ShaderNodeEmission')
+    tree.links.new(pack.outputs[0],emit.inputs[0]);tree.links.new(emit.outputs[0],output.inputs['Surface'])
+shoot('DriftRush/art/body_surface')

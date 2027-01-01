@@ -1,2 +1,0 @@
-Verified artifacts: DriftRush-0.14.0-Source.zip and DriftRush-0.14.0-ARM64.apk.
-One-time user-approved import; remove marker and workflow before merging.

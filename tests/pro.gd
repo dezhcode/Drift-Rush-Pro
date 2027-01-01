@@ -41,15 +41,21 @@ func new_game():
     await process_frame
 func go():
     await new_game()
+    var steer_run=OS.get_environment("STEER_ROUTES")=="1"
     var cache=[]
-    for i in 8:cache.append(load("res://art/valley%d.png"%i))
+    for i in 10:cache.append(load("res://art/valley%d.png"%i))
     var total=0
     var prev=0.
     for idx in 24:
         g.quality=idx%3
         g.high_rate=idx%6==5
         g._load_stage(idx)
-        touch(true)
+        Input.set_gravity(Vector3(0.,-9.81,0.))
+        Input.set_gyroscope(Vector3.ZERO)
+        if steer_run:click(444,777)
+        else:touch(true)
+        var roll_in=0.
+        var reached=false
         var delay=0
         var peak=0.
         var top=0.
@@ -59,7 +65,20 @@ func go():
         var nitro=0.
         var t=0
         for j in 14000:
+            # Flush deferred scene work regularly during the accelerated replay.
+            if j%48==47:await process_frame
             if g.phase!=g.Mode.RUN:break
+            if steer_run:
+                var side=1. if (g.score+idx)%2==0 else -1.
+                var target=side*deg_to_rad(20.) if not g.hooked else 0.
+                var was=roll_in
+                roll_in=move_toward(was,target,2.4/60.)
+                Input.set_gyroscope(Vector3(0.,0.,(was-roll_in)*60.))
+                Input.set_gravity(Vector3(9.81*sin(roll_in),-9.81*cos(roll_in),0.))
+                if OS.get_environment("TRACK_ONLY")=="1":
+                    g.tilt.step(1./60.,Input.get_gyroscope(),Input.get_gravity(),Vector3.ZERO)
+                if g.hooked:check(not g.steering_line and g.held,"drift ownership")
+                if absf(g.tilt.axis)>.95 and absf(g._lane_offset())>42.:reached=true
             if not g.held and g.score<g.turns.size() and g._remaining()<=190:touch(true)
             if g.hooked and g.cue:
                 delay+=1
@@ -82,12 +101,14 @@ func go():
             maxedge=maxf(maxedge,g.near_edge)
         print("%02d %d/%d perfect %d pts %d peak %.1f speed %.1f edge %.1f error %.3f roll %.1f boost %.1f sec %.1f "%[idx+1,g.score,g.turns.size(),g.perfect,g.points,peak,top,maxedge,maxerror,roll,nitro,t/60.],g.crash_reason)
         check(g.phase==g.Mode.WIN and g.stars==3 and g.score==g.turns.size(),"Stage "+str(idx+1))
+        if steer_run:check(reached,"tilt travel "+str(idx+1))
         check(g.sim.limit>prev and (idx<12 or g.sim.assist==0.),"grip curve")
         prev=g.sim.limit
         total+=g.score
         await process_frame
     print("TOTAL ",total," REPORT ","FAILED" if failed else "PASS")
     for a in g.sounds.values():a.stop()
+    cache.clear()
     g.queue_free()
     await process_frame
     await create_timer(.3).timeout

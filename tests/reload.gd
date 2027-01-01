@@ -19,6 +19,7 @@ func go():
     g._award()
     g._load_stage(1)
     g.muted=true
+    g.haptics=1
     g.quality=2
     g.high_rate=true
     g._persist()
@@ -28,7 +29,7 @@ func go():
     await process_frame
     var saved=load("res://rush.tscn").instantiate()
     root.add_child(saved)
-    var ok=saved.best[0]==3000 and saved.medals[0]==3 and saved.unlocked==1 and saved.stage==1 and saved.muted and saved.quality==2 and saved.high_rate and Engine.max_fps==120
+    var ok=saved.best[0]==3000 and saved.medals[0]==3 and saved.unlocked==1 and saved.stage==1 and saved.muted and saved.haptics==1 and saved.quality==2 and saved.high_rate and Engine.max_fps==120
     print("SAVE AND RELOAD ", "PASS" if ok else "FAIL")
     saved.queue_free()
     await process_frame
