@@ -32,14 +32,14 @@ func go():
             last=d.body_yaw
         ok=ok and max_step<.041 and absf(d.rack)<.02 and absf(d.drift)<.02
         print("maximum yaw step ",rad_to_deg(max_step)," free slip ",d.drift)
-    # No steering with neutral input, and no hidden auto-correction in Pro.
+    # No steering with neutral input, and bounded release assist throughout Season 01.
     var last_speed=0.
     var last_grip=1.
     var last_slide=0.
-    for stage in 24:
+    for stage in 80:
         var car=load("res://dynamics.gd").new()
         car.configure(stage)
-        ok=ok and car.limit>last_speed and car.grip<=last_grip
+        ok=ok and car.limit>=last_speed and car.grip<=last_grip
         last_grip=car.grip
         last_speed=car.limit
         car.speed=car.limit
@@ -55,10 +55,13 @@ func go():
         last_slide=car.slide_time
         for j in 144:car.advance(1./120.,car.limit)
         var correction=car.heading-start
-        if stage>=12:ok=ok and absf(correction)<.000001
-        else:ok=ok and absf(correction-.08*car.assist)<.00001
+        ok=ok and car.assist>0. and absf(correction-.08*car.assist)<.00001
     var spin=load("res://dynamics.gd").new()
-    spin.configure(23)
+    # Keep the original extreme 180 km/h, low-grip stress test outside Normal.
+    spin.configure(59)
+    spin.limit=180./3.6
+    spin.units=spin.PPM/(1.+120.*.0073)
+    spin.grip=.68
     spin.speed=spin.limit
     spin.attach(spin.position+Vector2(360,0),360,1)
     for j in 60:spin.advance(1./120.,spin.limit)

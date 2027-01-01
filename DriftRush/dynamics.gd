@@ -55,9 +55,7 @@ var recovery=0.0
 
 # Real distances per terrain unit grow across classes. The sprite is kept
 # legible on a phone, independently of the distance scale of a circuit.
-const LIMITS=[60,68,75,80,85,90,96,103,110,116,123,130,132,135,138,140,143,145,148,150,156,164,172,180]
-const GRIP=[1.0,.92,.85,.78,.72,.68]
-const ASSIST=[.35,.25,.15,.05,0.,0.]
+const LIMITS = preload("res://campaign.gd").SPEEDS
 var level=0
 var limit=60.0/3.6
 var grip=1.0
@@ -78,9 +76,9 @@ var oversteer=0.0
 
 func configure(i:int):
     level=clampi(i,0,LIMITS.size()-1)
-    var group=mini(3,int(level/3.0)) if level<12 else (4 if level<20 else 5)
-    grip=GRIP[group]
-    assist=ASSIST[group]
+    var progress=minf(1.,float(level)/59.)
+    grip=lerpf(1.0,.84,progress)
+    assist=lerpf(.35,.15,progress)
     limit=LIMITS[level]/3.6
     units=PPM/(1.0+(LIMITS[level]-60)*.0073)
 

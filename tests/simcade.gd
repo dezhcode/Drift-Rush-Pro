@@ -78,6 +78,12 @@ func go():
     game.quality=1
     game.muted=false
     game._load_stage(23)
+    # Maintain the 0.15.0 180-km/h stress fixture independently of the
+    # imported Normal campaign's slower stage profiles. No game code uses it.
+    game.sim.limit=180./3.6
+    game.sim.units=game.sim.PPM/(1.+120.*.0073)
+    game.sim.grip=.68
+    game.sim.assist=0.
     game._button(true,Vector2(150,870),1)
     var wind=0.
     var growl=0.

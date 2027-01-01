@@ -1,6 +1,7 @@
 extends Node2D
 # All gameplay distances use the same coordinate system as the Blender road.
-enum Mode { READY, RUN, PAUSE, CRASH, RESULT, WIN, MAP }
+enum Mode { READY, RUN, PAUSE, CRASH, RESULT, WIN, MAP, HOME, SEASONS }
+const Campaign = preload("res://campaign.gd")
 const WIDTH := 960.0
 const LOW_BEAM = preload("res://art/low_beam.png")
 const CAR_SIZE := Vector2(129.,223.)
@@ -46,6 +47,7 @@ var turns: Array = []
 
 var sounds := {}
 var glow: GradientTexture2D
+var lobby=preload("res://lobby.gd").new()
 var phase := Mode.READY
 var shape := Vector2(960,1706)
 var safe := 0.0
@@ -402,7 +404,7 @@ func _audio(dt):
 
 const QUALITY=["Low","High","Ultra"]
 const LIGHT=["Dawn","Day","Sunset","Night"]
-const SKY=[1,0,1,2,0,2,1,3,1,2,0,3,2,1,3,2,0,1,0,2,1,3,0,3]
+const SKY=Campaign.SKY
 var quality=1
 var high_rate=false
 var options=false
@@ -451,7 +453,7 @@ func _options_panel():
     _pill(Rect2(88,m-514,784,1054),50,Color("0e1d2b"))
     _stripes(146,m-414,41,GOLD)
     _title("Race setup",423,m-413,72,463)
-    _caption(SCORE_FONT,"0.15.0",767,m-411,31,88,MINT)
+    _caption(SCORE_FONT,"0.16.1",767,m-411,31,88,MINT)
     _caption(BODY,"Graphics",239,m-344,24,192,Color("aac1d3"))
     _caption(BODY,"FPS target",708,m-344,24,218,Color("aac1d3"))
     for i in 3:
@@ -730,6 +732,7 @@ func _ready():
             audio.volume_db=-65
             audio.play()
     _load_stage(stage)
+    phase=Mode.HOME
 
 func _layout():
     var v=get_viewport_rect().size
@@ -757,17 +760,8 @@ var last_trail=Vector2.ZERO
 var rpm=0.0
 var spin=0.0
 var modules=[]
-const STAGES=[
-    [0],[1],[2],[3,0],[4,1],[9,3],[6,2],[7,4],
-    [8,6,3],[4,2,7],[5,0,9,1],[7,5,4,3,2],
-    [3,5,0],[8,6,1],[4,3,7],[5,2,4],[1,7,9,0],[6,2,3,5],
-    [7,1,4,6],[0,2,5,3,7],[4,7,1,2],[9,6,2,7],[2,7,4,3,1],[6,8,7,9,5]]
-const NAMES=[
-    "Green Valley", "Rainforest", "Pine Hills", "Autumn Run",
-    "Misty Woods", "Maple Loop", "Snow Pass", "Shadow Grove",
-    "Sky Loop", "Switchbacks", "Four Seasons", "Forest Finale",
-    "Gold Rush","Clover Pass","Nightfall","Cinder Ridge","Frost Line","Alpine Sprint",
-    "Summit Pass","Endurance","Wild Circuit","Redline Loop","Apex Trial","Grand Prix"]
+const STAGES=Campaign.ROUTES
+const NAMES=Campaign.NAMES
 var page=0
 var practice=false
 var try_mode=false
@@ -895,6 +889,7 @@ func _reset():
     for key in sounds:
         sounds[key].stream_paused=false
         if key not in LOOPS:sounds[key].stop()
+        else:sounds[key].volume_db=-70
     phase=Mode.READY
     crash_reason=""
     age=0
@@ -1066,7 +1061,11 @@ func _persist():
     config.set_value("render","fast",high_rate)
     config.set_value("forest","medals",medals)
     config.set_value("forest","muted",muted)
-    if not practice:config.set_value("forest","stage",stage)
+    if not practice:
+        var resume_at=stage
+        if phase==Mode.WIN and stage<STAGES.size()-1 and medals[stage+1]==0:
+            resume_at=stage+1
+        config.set_value("forest","stage",resume_at)
     config.set_value("forest","points",best)
     config.save(SAVE)
 
@@ -1098,7 +1097,7 @@ func _resume(id:int):
 
 func _map():
     _reset_steering()
-    page=int(stage/12.0)
+    page=int(float(stage)/Campaign.PER_PAGE)
     try_mode=practice
     phase_before_map=phase
     phase=Mode.MAP
@@ -1107,15 +1106,17 @@ func _map():
     queue_redraw()
 
 func _notification(what):
-    if what==NOTIFICATION_APPLICATION_PAUSED or what==NOTIFICATION_APPLICATION_FOCUS_OUT:_pause()
+    if what==NOTIFICATION_APPLICATION_PAUSED or what==NOTIFICATION_APPLICATION_FOCUS_OUT:
+        _pause()
     if what in [NOTIFICATION_WM_GO_BACK_REQUEST,NOTIFICATION_WM_CLOSE_REQUEST]:
         if options:
             options=false
             queue_redraw()
         elif phase==Mode.RUN:_pause()
-        elif phase==Mode.MAP:
-            phase=phase_before_map
-            queue_redraw()
+        elif phase in [Mode.MAP,Mode.SEASONS]:
+            _menu_back()
+        elif phase==Mode.READY:
+            _garage()
         elif phase==Mode.PAUSE:_reset()
         else:get_tree().quit()
 
@@ -1148,18 +1149,63 @@ func _input(e):
                 options=false
                 queue_redraw()
             return
-        if e.keycode==KEY_SPACE:_button(e.pressed,Vector2(480,shape.y*.5+85),-2)
+        if e.keycode==KEY_SPACE:
+            if phase==Mode.HOME:
+                _button(e.pressed,lobby.frame(self)*lobby.box(self,"race").get_center(),-2)
+            elif phase not in [Mode.MAP,Mode.SEASONS]:_button(e.pressed,Vector2(480,shape.y*.5+85),-2)
         elif e.pressed and e.keycode in [KEY_P,KEY_ESCAPE]:
             if phase==Mode.RUN:_pause()
             elif phase==Mode.PAUSE:_resume(-2)
-            elif phase==Mode.MAP:phase=phase_before_map
-        elif e.pressed and e.keycode==KEY_R:_reset()
+            elif phase in [Mode.MAP,Mode.SEASONS]:_menu_back()
+            elif phase==Mode.READY:_garage()
+        elif e.pressed and e.keycode==KEY_R and phase not in [Mode.HOME,Mode.SEASONS,Mode.MAP]:_reset()
         elif e.pressed and e.keycode==KEY_M:
             muted=not muted
             _persist()
 
 func _tile_rect(i:int)->Rect2:
-    return Rect2(53+(i%3)*289,shape.y*.5-493+floori((i%12)/3.0)*257,276,239)
+    return lobby.frame(self)*lobby.box(self,"tile",i)
+
+func _menu_back():
+    phase=phase_before_map if phase==Mode.MAP else Mode.HOME
+    queue_redraw()
+
+func _garage():
+    var target=stage
+    if practice:
+        practice=false
+        target=clampi(int(config.get_value("forest","stage",unlocked)),0,unlocked)
+    elif phase==Mode.WIN or (phase==Mode.MAP and phase_before_map==Mode.WIN):
+        if stage<unlocked and medals[stage+1]==0:target=stage+1
+    if target==stage:_reset()
+    else:_load_stage(target)
+    try_mode=false
+    phase=Mode.HOME
+    queue_redraw()
+
+func _stage_selection(p:Vector2):
+    if lobby.hit(self,"back",p):
+        _menu_back()
+    elif lobby.hit(self,"garage",p):
+        if phase_before_map==Mode.HOME and not practice:
+            phase=Mode.SEASONS
+        else:_garage()
+    elif lobby.hit(self,"practice",p):
+        try_mode=not try_mode
+    else:
+        for i in lobby.PAGES:
+            if lobby.hit(self,"tab",p,i):
+                page=i
+                queue_redraw()
+                return
+        for i in range(page*Campaign.PER_PAGE,mini((page+1)*Campaign.PER_PAGE,STAGES.size())):
+            if _tile_rect(i).has_point(p) and (try_mode or i<=unlocked):
+                practice=try_mode
+                _load_stage(i)
+                if phase_before_map in [Mode.HOME,Mode.SEASONS]:phase=Mode.HOME
+                _persist()
+                break
+    queue_redraw()
 
 func _button(press:bool,p:Vector2,id:int):
     if not press:
@@ -1178,19 +1224,23 @@ func _button(press:bool,p:Vector2,id:int):
         queue_redraw()
         return
     if phase==Mode.MAP:
-        if absf(y+557)<51:
-            if p.x<322:page=0
-            elif p.x<625:page=1
-            else:try_mode=not try_mode
-        elif y>578 and y<725:
-            phase=phase_before_map
-        else:
-            for i in range(page*12,page*12+12):
-                if _tile_rect(i).has_point(p) and (try_mode or i<=unlocked):
-                    practice=try_mode
-                    _load_stage(i)
-                    _persist()
-                    break
+        _stage_selection(p)
+        return
+    if phase==Mode.SEASONS:
+        if lobby.hit(self,"home",p):_menu_back()
+        elif lobby.hit(self,"current",p) and Campaign.CURRENT in Campaign.RELEASED:_map()
+        return
+    if phase==Mode.HOME:
+        if lobby.hit(self,"setup",p):
+            options=true
+        elif lobby.hit(self,"seasons",p):
+            phase=Mode.SEASONS
+        elif lobby.hit(self,"stages",p):
+            _map()
+        elif lobby.hit(self,"race",p):
+            _centre_phone()
+            phase=Mode.RUN
+            _play("rev",-5.0,.791)
         queue_redraw()
         return
     if phase in [Mode.RESULT,Mode.PAUSE,Mode.WIN]:
@@ -1228,7 +1278,7 @@ func _button(press:bool,p:Vector2,id:int):
     _try_attach()
 
 func _window():
-    return lerpf(.215,.108,stage/23.)
+    return lerpf(.215,.178,minf(1.,float(stage)/59.))
 
 func _try_attach():
     if not held or hooked or score>=turns.size() or sim.speed<1.0:return
@@ -1253,7 +1303,7 @@ func _try_attach():
     arc_start=maxf(.01,-error)
     cue_locked=false
     release_at=arc_start*sim.arm/maxf(1.,sim.speed*sim.units)
-    cue_lead=(.2083 if stage<12 else .1583)*sim.speed*sim.units/sim.arm
+    cue_lead=Campaign.CUE_SECONDS*sim.speed*sim.units/sim.arm
     cue=false
     _play("latch",-20)
     if sim.speed>15:_play("valve",-23,1.14)
@@ -1275,7 +1325,7 @@ func _predict_exit():
         if lead>=0.:break
     if lead<0.:return
     var ideal=probe.contact-lead/maxf(.1,absf(probe.yaw_speed))
-    release_at=maxf(.001,ideal-(.20 if stage<12 else .15)-.0083)
+    release_at=maxf(.001,ideal-Campaign.CUE_SECONDS)
     cue_lead=(ideal-release_at)*absf(probe.yaw_speed)
     cue_locked=true
 
@@ -1393,7 +1443,7 @@ func _impact(reason:String):
     _buzz(72,1.,true)
 
 func _physics_process(dt):
-    if phase in [Mode.PAUSE,Mode.MAP] or options:return
+    if phase in [Mode.PAUSE,Mode.MAP,Mode.HOME,Mode.SEASONS] or options:return
     timer+=dt
     _audio(dt)
     if phase in [Mode.RESULT,Mode.WIN,Mode.READY]:
@@ -1860,6 +1910,10 @@ func _speed_fx():
 
 func _draw():
     if not is_node_ready() or terrain.is_empty():return
+    if phase in [Mode.HOME,Mode.SEASONS,Mode.MAP]:
+        lobby.draw(self)
+        if options:_options_panel()
+        return
     var origin=view+shake_xy
     _at(origin)
 
@@ -2162,8 +2216,7 @@ func _hud():
             var urgent=cue and hooked
             _pill(Rect2(318,py-147,324,91),43,GOLD if urgent else INK)
             _title(hint,480,py-102,48 if urgent else 43,285,INK if urgent else Color.WHITE)
-    if phase==Mode.MAP:_draw_map()
-    elif phase in [Mode.PAUSE,Mode.RESULT,Mode.WIN]:_panel()
+    if phase in [Mode.PAUSE,Mode.RESULT,Mode.WIN]:_panel()
     if phase==Mode.PAUSE:_settings_key(Vector2(480,shape.y*.5-475))
     if options:_options_panel()
     if position.x>0.1:
@@ -2183,7 +2236,7 @@ func _panel():
     _title("Sound off" if muted else "Sound on",714,mid-312,29,145,Color("eef6fb"))
     draw_rect(Rect2(192,mid-255,576,2),Color("314150"))
     var headline="Paused" if paused else "Try again"
-    if win:headline="Test complete" if practice else ("Cup complete" if stage in [11,23] else "Stage clear")
+    if win:headline="Test complete" if practice else ("Season complete" if stage==STAGES.size()-1 and not medals.has(0) else "Stage clear")
     _title(headline,480,mid-192,78,609)
     if win:
         for j in 3:
@@ -2203,47 +2256,3 @@ func _panel():
     _title("Stage select" if phase==Mode.RESULT else "Restart",480,mid+224,44,500)
     if phase!=Mode.RESULT:_title("Stage select",480,mid+337,37,500,GOLD)
     _caption(BODY,"Includes ElevenLabs SFX  ·  elevenlabs.io",480,mid+411,21,588,Color("a3bcc9"))
-
-func _draw_map():
-    var mid=shape.y*.5
-    draw_rect(Rect2(Vector2.ZERO,shape),Color("07131ef4"))
-    _stripes(56,mid-662,46,GOLD)
-    _title("Test drive" if try_mode else "Drift Rush",302,mid-663,72,389)
-    for i in 3:
-        var rect=Rect2(53+289*i,mid-595,276,78)
-        var chosen=(i==page if i<2 else try_mode)
-        var col=(MINT if i==2 else GOLD) if chosen else Color("263747")
-        _pill(rect,27,col)
-        _title(["Forest Cup","Pro Cup","Practice"][i],rect.get_center().x,mid-557,36,254,INK if chosen else Color.WHITE)
-    var total=medals.reduce(func(a,b):return a+b,0)
-    _pill(Rect2(639,mid-707,266,91),38,Color("1e3040"))
-    _star(Vector2(699,mid-662),27,true)
-    _caption(SCORE_FONT,"%d / %d" % [total,STAGES.size()*3],806,mid-662,35,148)
-    for i in range(page*12,page*12+12):
-        var r=_tile_rect(i)
-        var c=r.get_center()
-        var open=try_mode or i<=unlocked
-        var accent=Color(["b5df53","49d797","a0e354","ffb649","5bd6bc","ff8751","b3e2ff","5ac785","c7dd56","ff9e54"][STAGES[i][0]])
-        if i==stage:_pill(r.grow(4),35,GOLD)
-        _pill(r,31,Color("213646") if open else Color("152737"))
-        _title("%02d"%(i+1),c.x-95,c.y-84,34,66,accent if open else Color("99acba"))
-        if best[i]>0:_caption(SCORE_FONT,"%d"%best[i],c.x+56,c.y-83,22,124,GOLD)
-        var path=PackedVector2Array()
-        var v=modules[STAGES[i][0]].road
-        for n in range(0,v.size(),12):
-            var p=v[n]
-            if p[1]<500 or p[1]>TILE-730:continue
-            path.append(c+Vector2((p[1]-TILE*.5)*.032,(p[0]-modules[STAGES[i][0]].center)*.028-26))
-        draw_polyline(path,Color("0a141e"),18,true)
-        draw_polyline(path,accent if open else Color("516675"),8,true)
-        draw_circle(path[0],8,accent if open else Color("516675"),true,-1,true)
-        _title(NAMES[i],c.x,c.y+33,36,249,Color.WHITE if open else Color("abbfcc"))
-        if try_mode:
-            _caption(SCORE_FONT,"%d KM/H"%sim.LIMITS[i],c.x,c.y+81,22,234,MINT)
-        elif open:
-            for j in 3:_star(c+Vector2((j-1)*49,80),19,j<medals[i])
-        else:
-            draw_arc(c+Vector2(0,74),10,PI,TAU,18,Color("78909f"),4,true)
-            _pill(Rect2(c.x-15,c.y+73,30,21),5,Color("78909f"))
-    _pill(Rect2(277,mid+585,406,109),48,GOLD)
-    _title("Back",480,mid+639,45,350,INK)

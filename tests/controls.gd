@@ -47,8 +47,9 @@ func go():
     await capture("start")
     click(70,72)
     await capture("cup")
-    click(480,mid-557)
-    click(760,mid-555)
+    for item in [g.lobby.box(g,"tab",1),g.lobby.box(g,"practice")]:
+        var pos=g.lobby.frame(g)*item.get_center()
+        click(pos.x,pos.y)
     await capture("test")
     var p=g._tile_rect(23).get_center()
     click(p.x,p.y)
@@ -73,7 +74,7 @@ func go():
                 done=true
             if g.hooked and g.cue:
                 delay+=1
-                if delay>=(13 if i<12 else 10):
+                if delay>=13:
                     delay=0
                     touch(false)
             tick()

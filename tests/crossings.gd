@@ -45,7 +45,7 @@ func go():
                 if not g.held and g._remaining()<=195:g._button(true,Vector2(156,634),1)
                 if g.cue and g.hooked:
                     timing+=1
-                    if timing>=(13 if stage<12 else 10):
+                    if timing>=13:
                         g._button(false,Vector2.ZERO,1)
                         timing=0
                 var prev=g.cursor.distance

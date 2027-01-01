@@ -46,8 +46,8 @@ func go():
     g.unlocked=0
     g._load_stage(0)
     check(TranslationServer.get_locale().begins_with("en"),"English locale")
-    check(g.NAMES.size()==24,"24 localized tracks")
-    for i in 24:
+    check(g.NAMES.size()==80,"80 localized tracks")
+    for i in 80:
         var r=g._tile_rect(i)
         check(r.get_center().x<322 if i%3==0 else r.get_center().x>322,"left-to-right stage order")
         check(g.DISPLAY.get_string_size(g.NAMES[i].to_upper(),HORIZONTAL_ALIGNMENT_LEFT,-1,36).x<=245,"map label: "+g.NAMES[i])
@@ -99,10 +99,10 @@ func go():
     check(g.phase==g.Mode.MAP,"map after crash")
     click(480,mid-380)
     check(g.stage==1 and g.phase==g.Mode.READY,"second card")
-    g.unlocked=23
+    g.unlocked=79
     g.medals.fill(3)
     g.best.fill(55000)
-    g._load_stage(23)
+    g._load_stage(79)
     g.score=g.turns.size()
     g.perfect=g.score
     g.points=55000
@@ -110,8 +110,8 @@ func go():
     tick(60)
     await capture("final")
     click(480,mid+89)
-    check(g.phase==g.Mode.MAP,"cup end")
-    click(180,mid-557)
+    check(g.phase==g.Mode.MAP,"season end")
+    click(g.lobby.box(g,"tab",0).get_center().x,mid-529)
     await capture("full")
     click(766,mid-380)
     check(g.stage==2,"third card")

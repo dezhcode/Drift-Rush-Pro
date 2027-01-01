@@ -46,7 +46,8 @@ func go():
     for i in 10:cache.append(load("res://art/valley%d.png"%i))
     var total=0
     var prev=0.
-    for idx in 24:
+    var start_idx=clampi(int(OS.get_environment("STAGE_FROM")),0,g.STAGES.size()-1)
+    for idx in range(start_idx,g.STAGES.size()):
         g.quality=idx%3
         g.high_rate=idx%6==5
         g._load_stage(idx)
@@ -82,7 +83,7 @@ func go():
             if not g.held and g.score<g.turns.size() and g._remaining()<=190:touch(true)
             if g.hooked and g.cue:
                 delay+=1
-                if delay>=(13 if idx<12 else 10):
+                if delay>=13:
                     delay=0
                     maxerror=maxf(maxerror,absf(g.error))
                     touch(false)
@@ -102,7 +103,7 @@ func go():
         print("%02d %d/%d perfect %d pts %d peak %.1f speed %.1f edge %.1f error %.3f roll %.1f boost %.1f sec %.1f "%[idx+1,g.score,g.turns.size(),g.perfect,g.points,peak,top,maxedge,maxerror,roll,nitro,t/60.],g.crash_reason)
         check(g.phase==g.Mode.WIN and g.stars==3 and g.score==g.turns.size(),"Stage "+str(idx+1))
         if steer_run:check(reached,"tilt travel "+str(idx+1))
-        check(g.sim.limit>prev and (idx<12 or g.sim.assist==0.),"grip curve")
+        check(g.sim.limit>=prev and g.sim.assist>=.15 and g.sim.grip>=.84 and g.sim.limit*3.6<=120.000001,"grip curve")
         prev=g.sim.limit
         total+=g.score
         await process_frame

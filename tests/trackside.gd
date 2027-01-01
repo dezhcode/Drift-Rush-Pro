@@ -36,7 +36,7 @@ func go():
             var out=FileAccess.open(OS.get_environment("TRACK_ART")+"/"+key+".rgba",FileAccess.WRITE)
             out.store_buffer(im.get_data())
             out.close()
-    for stage in 24:
+    for stage in 80:
         g._load_stage(stage)
         g.quality=stage%3
         check(g.finish==g.span-96.,"finish moved")
@@ -73,7 +73,7 @@ func go():
             await process_frame
     check(positions.size()==3,"Autumn Run must have all three signs")
     print("Autumn ",positions)
-    print("TRACKSIDE ",count," positions, 24 stages. ","FAIL" if failed else "PASS")
+    print("TRACKSIDE ",count," positions, 80 stages. ","FAIL" if failed else "PASS")
     for a in g.sounds.values():a.stop()
     cache.clear()
     g.queue_free()

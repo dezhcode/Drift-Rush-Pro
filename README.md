@@ -1,10 +1,17 @@
-# Drift Rush GP Pro 0.15.0
+# Drift Rush GP Pro 0.16.1
 
-Drift Rush GP is an offline, portrait racing game for Android. The Forest Cup and Pro Cup have 24 stages and 72 stars in total. They combine ten different illustrated terrain sections. This package includes the Godot 4.8 project, edited audio, editable Blender 4.3 scenes, rendering scripts and tests.
+Drift Rush GP is an offline, portrait racing game for Android. Season 01 has 80 stages and 240 stars; nine future seasons are locked. They combine ten different illustrated terrain sections. This package includes the Godot 4.8 project, edited audio, editable Blender 4.3 scenes, rendering scripts and tests.
+
+## Season 01 merge in 0.16.1
+
+- Exact 0.16.0 Season 01 campaign and lobby: 80 distinct normal-difficulty routes, 10 season slots (2–10 locked), 240 stars, 7 pages, actual stage thumbnails and lobby-only garage/cover art.
+- Base 0.15.0 Simcade solver, independent four-wheel loads/slip, engine mix, gyroscope, chassis, road textures and playable car/rendering remain unchanged. The campaign supplies normal-class speed, grip/assist and timing settings; these are level parameters, not a replacement of the solver. The original 24 routes preserve their order and save slots. Old best scores may not be comparable after new stage difficulty settings.
+- Source keeps the standard preview package name; the separately signed 0.16.1 test APK uses an independent package ID and does not overwrite existing installations or transfer their saves automatically.
+- Test navigation via `tests/seasons.gd`, `tests/garage.gd`. Test simulated routes via `tests/pro.gd` and `TRACK_ONLY=1 STEER_ROUTES=1`.
 
 ## Testing the Android preview
 
-Install the ARM64 preview on Android 7.0 or later. This build updates the signed 0.11, 0.11.1, 0.12.0, 0.12.1, 0.12.2, 0.13.0 and 0.14.0 previews in place and keeps their progress. The earlier 0.10 application has a different package ID. Choose Stage Select and enable Practice to try every stage without changing records.
+Install the ARM64 preview on Android 7.0 or later. The separately signed 0.16.1 preview installs alongside earlier builds. The earlier 0.10 application has a different package ID. Choose Stage Select and enable Practice to try every stage without changing records.
 
 ## Simcade handling in 0.15.0
 
