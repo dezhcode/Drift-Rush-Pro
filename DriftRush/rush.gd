@@ -140,7 +140,7 @@ var turn_edge=0.0
 var reward=0
 var best=[]
 var gain_label=""
-const LOOPS=["idle","motor","power","air","spool","bass","mid","top","whine","birds","stand","hill","rub","slide","scream","rub_r","slide_r","scream_r"]
+const LOOPS=["idle","motor","power","air","spool","bass","growl","mid","top","whine","birds","stand","hill","rub","slide","scream","rub_r","slide_r","scream_r"]
 const FX=["blip","lunge","crack","upcut","shift","valve","rev","latch","boost","impact","ping","passby","bite","pop","blast"]
 var aux_buses=[]
 var fly_pan:AudioEffectPanner
@@ -267,7 +267,6 @@ func _drivetrain(dt:float,active:bool,speed:float,ratio:float,spin:float,scrub:f
             shift_start=rpm*REDLINE
             shift_time=.202 if shift_up else .215
             engine_thump=1.
-            jolt=2.2
             if not cue:_buzz(9,.23)
             _play("shift",-12.6 if shift_up else -15.,.94+.089*gear)
             if shift_up:
@@ -289,6 +288,12 @@ func _drivetrain(dt:float,active:bool,speed:float,ratio:float,spin:float,scrub:f
     if active:
         if locked:gas=clampf(.47+.35*scrub+.19*sim.tension-.83*falling,.07,1.)
         else:gas=clampf(.82+.18*pull-.376*coast+.16*exit_push+.25*nitro,0.,1.)
+    # The physics throttle is integrated during cue prediction too. Sound can
+    # follow that state and add ignition cuts without affecting the race line.
+    var pressure=smoothstep(.72,1.02,speed/sim.limit)*smoothstep(.15,.86,ratio)
+    if active:
+        gas=lerpf(gas,maxf(sim.drive_input,gas*.72),.43)
+        if straight:gas=clampf(gas+.34*pressure,0.,1.)
     var prior=throttle
     throttle=lerpf(throttle,gas,1.-exp(-dt*(14. if gas>throttle else 23.)))
     load_rise=lerpf(load_rise,clampf((throttle-prior)/dt*.29,0.,1.),1.-exp(-dt*18.))
@@ -298,9 +303,14 @@ func _drivetrain(dt:float,active:bool,speed:float,ratio:float,spin:float,scrub:f
     coupling=lerpf(coupling,spin,1.-exp(-dt*12.))
     var ratio_gear=clampf(speed/GEARS[gear],0.,1.054)
     var crank=ratio_gear*7480.
+    # The clutch partially couples the motor to the faster rear axle.
+    # Wheelspin can raise the revs without forcing a premature upshift.
+    var axle_speed=(sim.wheel_omega[2]+sim.wheel_omega[3])*.5*sim.WHEEL_RADIUS
+    var rpm_slip=clampf((axle_speed-speed)/GEARS[gear],-.06,.34)*7480.
+    crank+=rpm_slip*(.32+.24*motor_load)*(1.-cut)
     if gear==1 and active:
         crank=maxf(crank,1520.+smoothstep(0.,.24,age)*1910.+480.*pull)
-    var revs=crank+coupling*1680.+throttle*352.+flare_rpm+nitro*224.-coast*470.
+    var revs=crank+coupling*845.+throttle*352.+flare_rpm+nitro*224.-coast*470.
     if locked:
         var slip_surge=smoothstep(.09,.355,sim.contact)*(1.-smoothstep(.38,.89,sim.contact))
         revs+=sim.tension*138.-falling*1380.+slip_surge*592.-smoothstep(.45,1.2,sim.contact)*297.
@@ -326,13 +336,20 @@ func _drivetrain(dt:float,active:bool,speed:float,ratio:float,spin:float,scrub:f
     var hi=smoothstep(.61,.898,rpm)
     var main=1.-lo-hi
     var snarl=.24+.72*intake+.18*nitro
+    var roar=drive*pressure*(.56+.44*intake)
+    var gust=1.+.055*sin(timer*4.2)+.04*sin(timer*7.9+1.6)
+    var wind=(.085*ratio+.185*ratio*ratio+.048*pressure+.09*nitro)*gust
+    wind*=1.-.37*maxf(tunnel,under_deck)
     _mix("idle",.235*(1.-running),.72+.25*rpm,dt)
     _mix("bass",energy*sqrt(lo),hz/102.,dt)
+    # Independent octave under the high-speed engine. Wind can continue
+    # through a shift while this layer follows the ignition cut.
+    _mix("growl",.242*roar,hz/204.,dt)
     _mix("mid",energy*(.885*sqrt(main)+.235*hi+.19*lo),hz/144.,dt)
     _mix("top",energy*.87*sqrt(hi)*snarl,hz/236.,dt)
     _mix("motor",drive*(.255+.286*throttle+.067*coast+.122*bite),hz/122.,dt)
-    _mix("power",drive*(.083+.21*throttle+.097*exit_push+.072*load_rise)*smoothstep(.29,.69,rpm),hz/214.,dt)
-    _mix("air",(.19*ratio+.11*nitro),.57+.79*ratio+.17*nitro,dt)
+    _mix("power",drive*(.083+.122*pressure+.21*throttle+.097*exit_push+.072*load_rise)*smoothstep(.29,.69,rpm),hz/214.,dt)
+    _mix("air",wind,.57+.79*ratio+.17*nitro,dt)
     _mix("spool",(.078+.12*nitro)*motor_load*smoothstep(.24,.93,rpm),.41+.95*rpm+.27*nitro,dt)
     _mix("whine",.029*drive*(.4+ratio),.4+.91*rpm,dt)
 
@@ -355,8 +372,9 @@ func _audio(dt):
     var degrees=absf(rad_to_deg(sim.drift)) if active else 0.
     for i in 2:
         var suffix="" if i==0 else "_r"
-        var grip=sim.scrub[i+2]*smoothstep(4,13,degrees)*(.73+.12*sim.wheels[i+2])
-        var pitch=.81+.13*ratio+.0029*degrees+.035*i-.047*sim.load_drag
+        var shear=smoothstep(1.7,9.,sim.slide_speed[i+2]) if active else 0.
+        var grip=sim.scrub[i+2]*shear*(.74+.14*sim.loads[i+2])
+        var pitch=.81+.13*ratio+.0029*degrees+.018*i-.047*sim.load_drag+.084*minf(1.,absf(sim.wheel_slip[i+2]))
         _mix("rub"+suffix,grip*(.169-.101*smoothstep(18,35,degrees)+.095*sim.load_drag),pitch-.048*sim.load_drag,dt)
         _mix("slide"+suffix,(.202+.027*sim.load_drag)*grip*smoothstep(14,31,degrees),pitch,dt)
         _mix("scream"+suffix,.113*grip*smoothstep(32,55,degrees),pitch+.03,dt)
@@ -433,7 +451,7 @@ func _options_panel():
     _pill(Rect2(88,m-514,784,1054),50,Color("0e1d2b"))
     _stripes(146,m-414,41,GOLD)
     _title("Race setup",423,m-413,72,463)
-    _caption(SCORE_FONT,"0.14.0",767,m-411,31,88,MINT)
+    _caption(SCORE_FONT,"0.15.0",767,m-411,31,88,MINT)
     _caption(BODY,"Graphics",239,m-344,24,192,Color("aac1d3"))
     _caption(BODY,"FPS target",708,m-344,24,218,Color("aac1d3"))
     for i in 3:
@@ -642,15 +660,20 @@ func _flock():
 func _rims():
     for s in [-1,1]:
         for y in [-57.,56.]:
-            var steer=sim.rack if y<0 else 0.
-            var at=Vector2(s*39.,y)
+            var wheel=(0 if y<0 else 2)+(1 if s>0 else 0)
+            var steer=sim.steer_at(s) if y<0 else 0.
+            var hub_center=Vector2(s*(34.4 if y<0 else 35.),y)
+            var at=hub_center+Vector2(s*8.15,0.).rotated(steer)
             var heatcol=Color("8795a5").lerp(Color("ff481a"),smoothstep(.27,.9,brake_heat))
             if brake_heat>.35:_soft(at,Vector2(34,57),Color(1.,.128,.018,(brake_heat-.35)*.86))
             _beam(at+Vector2(0,-12).rotated(steer),at+Vector2(0,12).rotated(steer),3.4,heatcol)
             if quality>0:
+                var blur=smoothstep(24.,115.,sim.wheel_omega[wheel])
+                var light=Color(.82,.87,.94,.87-.52*blur)
                 for j in 4:
-                    var v=at+Vector2(0,-10+5*j+sim.tire_phase*.6).rotated(steer)
-                    _beam(v,v+Vector2(s*3,1),1.8,Color("cad4db"))
+                    var angle=sim.wheel_angle[wheel]+j*PI*.5
+                    var spoke=Vector2(s*2.3*cos(angle),10.4*sin(angle)).rotated(steer)
+                    _beam(at+spoke*.38,at+spoke,1.55+blur,light)
 
 func _ready():
     TranslationServer.set_locale("en")
@@ -696,7 +719,7 @@ func _ready():
     fly_pan=_pan_bus(0.,"Rail")
     for key in LOOPS+FX:
         var audio=AudioStreamPlayer.new()
-        var file=key.trim_suffix("_r")
+        var file="bass" if key=="growl" else key.trim_suffix("_r")
         audio.stream=load("res://audio/%s.wav"%file)
         audio.bus=AudioServer.get_bus_name(track_bus)
         if file in ["rub","slide","scream"]:audio.bus="Axle R" if key.ends_with("_r") else "Axle L"
@@ -749,7 +772,6 @@ var page=0
 var practice=false
 var try_mode=false
 var bank=0.
-var jolt=0.
 var shift_up=false
 var down_blip=0.
 var motor_load=0.
@@ -870,7 +892,6 @@ func _reset():
     near_edge=0.
     motor_load=0.
     down_blip=0.
-    jolt=0.
     for key in sounds:
         sounds[key].stream_paused=false
         if key not in LOOPS:sounds[key].stop()
@@ -954,7 +975,6 @@ func _camera(dt:float):
     kick=move_toward(kick,0.,dt*3.4)
     var target=1.052-.225*speed+.079*pull-.082*nitro-.036*kick-.027*smoothstep(0.,9.,sim.speed)
     bank=lerpf(bank,-deg_to_rad(3.65)*clampf(sim.load_side*.45,-1,1),1.-exp(-dt*6.4))
-    jolt=move_toward(jolt,0.,dt*31.)
     var delta=hub-car
     var approach=0.
     if score<turns.size():
@@ -969,7 +989,9 @@ func _camera(dt:float):
     lane_view=lerpf(lane_view,lane,1.-exp(-dt*6.))
     var look=Vector2(-dx*(156.+speed*72.)-line_shift+lane_view,shape.y*(.03+.032*speed))
     var pair=Vector2(-.448*delta.x-unit.x*72.,-.44*delta.y-unit.y*140.-shape.y*.104)
-    var goal=look.lerp(pair,approach)
+    # Move the car forward on screen as the camera trails an acceleration.
+    # Fade near a post before applying the existing safe-area constraints.
+    var goal=look.lerp(pair,approach)+Vector2.UP.rotated(sim.course)*ride.camera_lag*(1.-.77*approach)
     var centre=Vector2(480.,shape.y*.61)
     var screen=centre+goal.rotated(bank)*zoom_level
     var car_top=safe+301.
@@ -1013,7 +1035,7 @@ func _camera(dt:float):
 func _scene_pose():
     var focus=Vector2(480,shape.y*.61)
     frame_tf=Transform2D(bank,Vector2.ONE*zoom_level,0.,focus-focus.rotated(bank)*zoom_level)
-    shake_xy=Vector2(sin(timer*116),sin(timer*97))*shake+Vector2.DOWN.rotated(facing)*sin(timer*105)*jolt
+    shake_xy=Vector2(sin(timer*116),sin(timer*97))*shake+Vector2.DOWN.rotated(sim.course)*ride.shift_kick*2.7
     if phase==Mode.RUN:
         shake_xy+=Vector2(ride.rim_hit*sin(timer*98.)*2.1,ride.road_noise*.56+ride.grip_hit*sin(timer*57.)*1.63)
     var travel=motion.rotated(bank)*(.0029+.00165*smoothstep(12.,50.,sim.speed)) if phase==Mode.RUN else Vector2.ZERO
@@ -1313,7 +1335,7 @@ func _drive(dt:float):
     burst=maxf(0,burst-dt)
     nitro=move_toward(nitro,1.0 if burst>0 else 0.0,dt*5.2)
     sim.oversteer=smoothstep(.07,.315,error)*smoothstep(62.,151.,sim.limit*3.6) if hooked else 0.
-    # Neutral runs keep their original physics. The cable alone owns each bend.
+    # The cable owns the curved race line. Tilt is for the straights.
     # Once the player tilts on a straight, levelling out selects its centre.
     if not hooked and sim.free_time>.12 and absf(tilt.axis)>.016:
         steering_line=true
@@ -1357,7 +1379,7 @@ func _drive(dt:float):
 func _impact(reason:String):
     _reset_steering()
     crash_reason=reason
-    crash_v=Vector2.UP.rotated(sim.heading+sim.steer_angle)*sim.speed*sim.units
+    crash_v=sim.motion*sim.units
     spin=signf(sim.yaw_speed+.001)*minf(2.3,.21*sim.speed)
     phase=Mode.CRASH
     shake=minf(18,sim.speed*1.6)
@@ -1446,31 +1468,45 @@ func _clouds():
                 pic.set_pixel(x,y,Color(1,1,1,clampf(a,0,1)))
         smoke_maps.append(ImageTexture.create_from_image(pic))
 
+func _mark_strength(i:int)->float:
+    var speed_factor=smoothstep(3.,11.,sim.speed)
+    var rubbing=smoothstep(.95,5.8,sim.slide_speed[i])
+    return clampf(sim.scrub[i]*rubbing*speed_factor*(.71+.28*sim.loads[i]),0.,1.)
+
 func _trail(dt):
     var axle=Vector2.RIGHT.rotated(facing)
-    var rear=car+Vector2.DOWN.rotated(facing)*57.
+    var rear=car+Vector2.DOWN.rotated(facing)*56.
     var span_vec=axle*35.
     var l=rear-span_vec
-    var friction=clampf(sim.slip_power,0,1)
-    if friction>.21 and sim.speed>3 and absf(sim.rear_slip)>.077:
-        if last_mark!=Vector2.ZERO and last_mark.distance_to(l)>3:
-            marks.append([last_mark,l,last_mark+track_span,l+span_vec*2,sim.scrub[2],timer,sim.scrub[3],fposmod(ride.travel_m*42.,64.)])
-        last_mark=l
-        track_span=span_vec*2
+    var left=_mark_strength(2)
+    var right=_mark_strength(3)
+    if maxf(left,right)>.012:
+        if last_mark==Vector2.ZERO:
+            last_mark=l
+            track_span=span_vec*2
+        elif last_mark.distance_to(l)>3. or (last_mark+track_span).distance_to(rear+span_vec)>3.:
+            marks.append([last_mark,l,last_mark+track_span,rear+span_vec,left,timer,right,
+                fposmod(sim.wheel_distance[2]*40.,64.),fposmod(sim.wheel_distance[3]*40.,64.)])
+            last_mark=l
+            track_span=span_vec*2
     else:last_mark=Vector2.ZERO
     var emit=rear.distance_to(last_trail)>[17.5,9.3,7.][quality]
     if emit:last_trail=rear
-    var back=Vector2.DOWN.rotated(sim.heading+sim.steer_angle)
-    var lateral=Vector2.RIGHT.rotated(sim.heading+sim.steer_angle)
+    var back=Vector2.DOWN.rotated(sim.course)
+    var lateral=Vector2.RIGHT.rotated(sim.course)
     var rate=clampf(sim.speed/42.,.25,1.25)
     for j in 2:
         var s=j*2-1
-        var skid=sim.scrub[j+2]
-        temp[j]=lerpf(temp[j],skid,1.-exp(-dt*(13. if skid>temp[j] else 24.)))
-        var power=smoothstep(.18,1.05,temp[j])*smoothstep(.06,.38,absf(sim.rear_slip))
+        var i=j+2
+        var skid=sim.scrub[i]
+        var spin_heat=smoothstep(.025,.53,absf(sim.wheel_slip[i]))
+        var heat_target=skid*(.79+.21*spin_heat)
+        temp[j]=lerpf(temp[j],heat_target,1.-exp(-dt*(9. if heat_target>temp[j] else 5.2)))
+        var power=smoothstep(.12,1.14,temp[j])*smoothstep(1.25,6.,sim.slide_speed[i])
+        power*=clampf(.78+.18*sim.loads[i]+.13*spin_heat,0.,1.16)*smoothstep(3.,10.,sim.speed)
         if not emit:continue
-        var xy=rear+axle*(s*43.)
-        var wind=back*randf_range(45.,118.)*rate+lateral*(randf_range(-14,14)-sim.load_side*31.+s*43.)
+        var xy=rear+span_vec*s
+        var wind=back*randf_range(45.,118.)*rate*(1.+.26*spin_heat)+lateral*(randf_range(-14,14)-sim.load_side*31.+s*43.)
         if power>.026:
             smoke.append([xy,wind,0.,power,randi()%4,randf()*TAU,s*randf_range(1.,3.2),randf_range(.84,1.14),rate,temp[j],s])
         if near_edge>65 and _clearance(xy)>131.:
@@ -1492,7 +1528,7 @@ func _particles(dt:float):
         if quality>0 and f[2]<.48:
             # Short-lived wake carried by the car, with counter-rotating vortices.
             var wake=(1.-f[2]/.48)*f[8]
-            f[1]+=Vector2(f[10]*cos(13.*f[2])*88.,60.).rotated(sim.heading)*dt*wake
+            f[1]+=Vector2(f[10]*cos(13.*f[2])*88.,60.).rotated(sim.course)*dt*wake
         f[0]+=f[1]*dt
         f[2]+=dt
         if f[2]>=f[7]:smoke.remove_at(i)
@@ -1516,20 +1552,24 @@ func _beam(a:Vector2,b:Vector2,thickness:float,color:Color):
 
 # Both front wheels pivot about their steering axes. The hull masks the inside
 # shoulder, leaving tread and the polished outer rim visible through the arches.
-func _front_wheels(center:Vector2):
+func _tires(center:Vector2,rear:bool):
     for s in [-1,1]:
-        var steer=sim.rack*(1.0+.066*s*signf(sim.rack))
-        var pivot=center+Vector2(34.4*s,-57).rotated(facing)
-        var flex=ride.load_at(sim,s,false)-1.
+        var wheel=(2 if rear else 0)+(1 if s>0 else 0)
+        var steer=0. if rear else sim.steer_at(s)
+        var local=Vector2(35.*s,56.) if rear else Vector2(34.4*s,-57.)
+        var pivot=center+local.rotated(facing)
+        var flex=sim.loads[wheel]-1.
         var scale_xy=Vector2(1.+flex*.108,1.-flex*.036)
         draw_set_transform_matrix(frame_tf*Transform2D(facing+steer,scale_xy,0.,pivot))
         draw_colored_polygon(PackedVector2Array([Vector2(-10,-16),Vector2(-7,-20),Vector2(7,-20),Vector2(10,-16),Vector2(10,16),Vector2(7,20),Vector2(-7,20),Vector2(-10,16)]),Color("0a0c11"))
         draw_rect(Rect2(-8,-15,16,30),Color("262831"))
         for j in [-5,0,5]:
             draw_line(Vector2(j,-16),Vector2(j,16),Color("090b10"),1.8)
+        var pattern=fposmod(sim.wheel_angle[wheel]*8./TAU*12.,8.)
+        var blur=smoothstep(30.,105.,sim.wheel_omega[wheel])
         for k in range(4):
-            var y=-16+sim.tire_phase+8*k
-            draw_line(Vector2(-8,y),Vector2(8,y+1),Color(.45,.47,.5,.49),1.2)
+            var y=-16+pattern+8*k
+            draw_line(Vector2(-8,y),Vector2(8,y+1),Color(.45,.47,.5,.49-.34*blur),1.2+blur)
         draw_line(Vector2(s*8,-13),Vector2(s*8,13),Color("8493a3"),2.1,true)
         draw_line(Vector2(s*8,-6),Vector2(s*8,5),Color("f7fbff"),1.7,true)
     _at(Vector2.ZERO)
@@ -1842,6 +1882,7 @@ func _draw():
     for pair in marks:
         for i in [0,2]:
             var alpha=pair[4+i]*clampf((4.2-(timer-pair[5]))*.58,0,1)
+            if alpha<.01:continue
             if quality==0:
                 _beam(pair[i],pair[i+1],10,Color(.029,.031,.046,.42*alpha))
             else:
@@ -1850,7 +1891,7 @@ func _draw():
                 if span<.01:continue
                 var width=9.6+3.1*alpha
                 _at(origin+pair[i],axis.angle()-PI*.5)
-                draw_texture_rect_region(TREAD,Rect2(-width*.5,-.4,width,span+.8),Rect2(0,pair[7],32,minf(span*2.,60.)),Color(.055,.042,.08,.72*alpha))
+                draw_texture_rect_region(TREAD,Rect2(-width*.5,-.4,width,span+.8),Rect2(0,pair[7 if i==0 else 8],32,minf(span*2.,60.)),Color(.055,.042,.08,.72*alpha))
     # Contact patches stay with the tires while the sprung body translates above them.
     # Project the body once, including skylight occlusion. Contact shadows
     # track wheel load and steering independently, including inside the tunnel.
@@ -1859,7 +1900,7 @@ func _draw():
     for s in [-1,1]:
         for ax in [-57,56]:
             var load=ride.load_at(sim,s,ax>0)
-            var steer=sim.rack*(1.+.066*s*signf(sim.rack)) if ax<0 else 0.
+            var steer=sim.steer_at(s) if ax<0 else 0.
             var pivot=body+Vector2(s*(34.4 if ax<0 else 35.),ax).rotated(facing)
             _at(pivot,facing+steer)
             _soft(Vector2.ZERO,Vector2(42+5*load,62+4*load),Color(.033,.039,.057,.22+.13*load))
@@ -1893,7 +1934,8 @@ func _draw():
     _at(origin)
     if nitro>.025 or flare>.02:_exhaust()
     if hooked:_wire()
-    _front_wheels(body)
+    _tires(body,true)
+    _tires(body,false)
     _at(shell,facing)
     draw_texture_rect(lighting[current_plate],Rect2(-CAR_SIZE*.5,CAR_SIZE),false)
     _at(body,facing)

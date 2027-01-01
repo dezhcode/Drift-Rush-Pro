@@ -1,10 +1,41 @@
-# Drift Rush GP Pro 0.14.0
+# Drift Rush GP Pro 0.15.0
 
 Drift Rush GP is an offline, portrait racing game for Android. The Forest Cup and Pro Cup have 24 stages and 72 stars in total. They combine ten different illustrated terrain sections. This package includes the Godot 4.8 project, edited audio, editable Blender 4.3 scenes, rendering scripts and tests.
 
 ## Testing the Android preview
 
-Install the ARM64 preview on Android 7.0 or later. This build updates the signed 0.11, 0.11.1, 0.12.0, 0.12.1, 0.12.2 and 0.13.0 previews in place and keeps their progress. The earlier 0.10 application has a different package ID. Choose Stage Select and enable Practice to try every stage without changing records.
+Install the ARM64 preview on Android 7.0 or later. This build updates the signed 0.11, 0.11.1, 0.12.0, 0.12.1, 0.12.2, 0.13.0 and 0.14.0 previews in place and keeps their progress. The earlier 0.10 application has a different package ID. Choose Stage Select and enable Practice to try every stage without changing records.
+
+## Simcade handling in 0.15.0
+
+Tilt steering, one-finger drifting and the existing courses carry over. Try Stage 01 for a slow entry, Stage 14 for a sustained left drift and Stage 24 for braking after sixth gear. The cable still guides the racing line through each turn. The front wheels countersteer automatically. Lifting releases the cable and the tail continues rotating briefly before recovering. The throttle is automatic.
+
+- The white timing cue uses the cable tangent. Slip uses the velocity vector, including the radial movement of the cable. The car body has its own angular velocity and a limited angular acceleration. A copy of the complete driving state predicts the exit without advancing the live wheels.
+- Entry braking increases front load, reduces available rear grip and tips the body forward. Lateral load transfer affects each tire independently. The four angular velocities are in radians per second. The rear axle can overspeed and the inside tire can spin faster than the outside tire.
+- Load and slip speed control tire noise, smoke and tread marks separately on each side. The two rear tires have independent thermal histories. Smoke budgets are unchanged.
+- The V8 mix follows rear wheel speed, throttle, gear engagement and load. A lower octave reinforces the engine at speed. Wind continues through the ignition cut. Shift motion follows clutch timing. The camera falls behind during acceleration and eases back before each anchor.
+- The same scoring thresholds apply. The new angles can change the tier a turn earns. This is a guided arcade model, with the original 60° spinout rule.
+
+### Reproduce the handling and sound checks
+
+After importing the project, run these from the source root with Godot 4.8, FFmpeg and NumPy installed.
+
+```bash
+export XDG_DATA_HOME="$(mktemp -d)"
+godot --headless --path DriftRush --script "$PWD/tests/simcade.gd"
+AUDIO_ONLY=1 RUSH_MIX="$PWD/mix.wav" godot --headless --path DriftRush --script "$PWD/tests/record_mix.gd" > mix.log
+python3 tests/audio_check.py mix.wav
+```
+
+The benchmark uses a fixed 650-unit radius in both directions. The three stage profiles produced these rounded values in the headless test. Actual angles vary by approach and radius.
+
+| Stage | Slip at 0.1 s | Slip at 1.2 s | Slip 0.2 s after lift | Rear tread speed relative to road |
+| --- | ---: | ---: | ---: | ---: |
+| 01 | 2.4° | 27.4° | 12.7° | 1.18–1.20× |
+| 12 | 6.4° | 42.7° | 33.5° | 1.19–1.26× |
+| 24 | 5.8° | 50.0° | 44.7° | 1.20–1.28× |
+
+The audio test records the master bus for 16.2 seconds. It starts on Stage 01 and switches to Stage 24 at about 6.3 seconds. The check compares recorded levels with the simultaneous gear and RPM trace.
 
 ## Tilt steering in 0.14.0
 
@@ -108,7 +139,7 @@ Finish to earn one star. Get perfect exits on at least half the turns to earn tw
 
 Open DriftRush/project.godot in Godot 4.8 and run the main scene. All required visual and audio assets are included. The Android preset builds an unsigned ARM64 package. Configure the Android SDK and matching export templates, then sign your local build with your own key. The signing key used for the distributed test APK is not included.
 
-The preview app ID is `com.dezhcode.driftrush.grandprix.pro.preview` and the version code is 19. Progress, best scores, graphics settings, vibration settings and audio preferences live in `user://valley.cfg`. Keep the original project name for desktop user data compatibility. To update an existing Android installation, use the same application ID and signing key.
+The preview app ID is `com.dezhcode.driftrush.grandprix.pro.preview` and the version code is 20. Progress, best scores, graphics settings, vibration settings and audio preferences live in `user://valley.cfg`. Keep the original project name for desktop user data compatibility. To update an existing Android installation, use the same application ID and signing key.
 
 ## Source guide
 
@@ -145,7 +176,7 @@ Use an isolated user directory. The English UI test runs with a Persian system l
 godot --headless --path DriftRush --import
 export XDG_DATA_HOME="$(mktemp -d)"
 export DRIFT_ISOLATED=1
-for test in crossings trackside handling scoring reload english controls steering optics graphics chassis shadow pro
+for test in crossings trackside handling simcade scoring reload english controls steering optics graphics chassis shadow pro
 do
     godot --headless --language fa --path DriftRush --script "$PWD/tests/$test.gd" || exit 1
 done
