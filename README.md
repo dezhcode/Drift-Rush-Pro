@@ -7,7 +7,7 @@ Drift Rush GP is an offline, portrait racing game for Android. Season 01 has 80 
 - Exact 0.16.0 Season 01 campaign and lobby: 80 distinct normal-difficulty routes, 10 season slots (2–10 locked), 240 stars, 7 pages, actual stage thumbnails and lobby-only garage/cover art.
 - Base 0.15.0 Simcade solver, independent four-wheel loads/slip, engine mix, gyroscope, chassis, road textures and playable car/rendering remain unchanged. The campaign supplies normal-class speed, grip/assist and timing settings; these are level parameters, not a replacement of the solver. The original 24 routes preserve their order and save slots. Old best scores may not be comparable after new stage difficulty settings.
 - Source keeps the standard preview package name; the separately signed 0.16.1 test APK uses an independent package ID and does not overwrite existing installations or transfer their saves automatically.
-- Test navigation via `tests/seasons.gd`, `tests/garage.gd`. Test simulated routes via `tests/pro.gd` and `TRACK_ONLY=1 STEER_ROUTES=1`.
+- Test navigation via `tests/seasons.gd`, `tests/garage.gd`. Test simulated routes via `tests/pro.gd` and `TRACK_ONLY=1 STEER_ROUTES=1`. In the merged source, all 80 stages/1,213 corners passed; seasons, garage, steering, handling, English UI, and the Simcade high-speed regression passed. The APK has not been tested on a physical phone.
 
 ## Testing the Android preview
 
@@ -34,7 +34,7 @@ AUDIO_ONLY=1 RUSH_MIX="$PWD/mix.wav" godot --headless --path DriftRush --script 
 python3 tests/audio_check.py mix.wav
 ```
 
-The benchmark uses a fixed 650-unit radius in both directions. The three stage profiles produced these rounded values in the headless test. Actual angles vary by approach and radius.
+The original 0.15.0 benchmark used a fixed 650-unit radius in both directions. These historical values reflect the earlier stage difficulty profile, not Season 01. Actual angles vary by approach and radius.
 
 | Stage | Slip at 0.1 s | Slip at 1.2 s | Slip 0.2 s after lift | Rear tread speed relative to road |
 | --- | ---: | ---: | ---: | ---: |
@@ -118,7 +118,7 @@ The drivetrain follows wheel speed, tire slip, winch tension, acceleration and t
 
 All processed game effects are included in DriftRush/audio. No rebuild or network is necessary to play. The optional v8_audio.py script downloads source samples from the public ElevenLabs library and produces the new bank. Install NumPy, SciPy, FFmpeg and curl. To regenerate all sound assets, run sound.py, air.py, mix.py and finally v8_audio.py in that order. Audio attribution is in DriftRush/type/Credits.txt.
 
-## Driving model
+## Original 0.15.0 driving model (historical difficulty table)
 
 - Straight-line targets increase from 60 to 180 km/h. Boost can briefly exceed the target. The scale in track units per metre decreases with speed to allow longer effective lines and radii without shrinking the car below phone size.
 - Four tire contact patches have load transfer, saturating grip and slip. The cable model uses a damped winch, stored tension and an exit impulse. Front countersteer follows tire flow. The recovery time parameter ranges from 0.345 to 0.68 seconds depending on speed. Extreme over-rotation beyond 60 degrees can cause a spinout.
@@ -146,7 +146,7 @@ Finish to earn one star. Get perfect exits on at least half the turns to earn tw
 
 Open DriftRush/project.godot in Godot 4.8 and run the main scene. All required visual and audio assets are included. The Android preset builds an unsigned ARM64 package. Configure the Android SDK and matching export templates, then sign your local build with your own key. The signing key used for the distributed test APK is not included.
 
-The preview app ID is `com.dezhcode.driftrush.grandprix.pro.preview` and the version code is 20. Progress, best scores, graphics settings, vibration settings and audio preferences live in `user://valley.cfg`. Keep the original project name for desktop user data compatibility. To update an existing Android installation, use the same application ID and signing key.
+The preview app ID is `com.dezhcode.driftrush.grandprix.pro.preview` and the version code is 25. The distinct signed preview application ID is `com.dezhcode.driftrush.grandprix.pro.preview.v0161`. Progress, best scores, graphics settings, vibration settings and audio preferences live in `user://valley.cfg`. Keep the original project name for desktop user data compatibility. To update an existing Android installation, use the same application ID and signing key.
 
 ## Source guide
 
@@ -177,7 +177,7 @@ godot --headless --path DriftRush --import
 
 ## Tests
 
-Use an isolated user directory. The English UI test runs with a Persian system language override, checks all 24 names, locked and unlocked cards, pause and resume, audio, results and navigation. To capture actual frames, run graphics.gd with a window and set CAPTURE_PATH to an existing directory. The pro.gd run drives both cups through the regular touch interface.
+Use an isolated user directory. The English UI test runs with a Persian system language override, checks the Season 01 stage picker, locked and unlocked cards, pause and resume, audio, results and navigation. To capture actual frames, run graphics.gd with a window and set CAPTURE_PATH to an existing directory. The pro.gd run drives all 80 season stages through the regular touch interface.
 
 ```bash
 godot --headless --path DriftRush --import
@@ -196,6 +196,6 @@ The optics test checks the four projector cores in each of 32 imported plates an
 
 The chassis test checks the two physics rates, braking, steering load, suspension travel, lighting, tunnel exit, haptics and reset state. Measure frame rate, temperature, input delay and vibration strength separately on the target phone.
 
-Set TRACK_ONLY=1 when running pro.gd for a faster pass over all 326 turns that samples camera motion every five frames and skips audio and particle updates. The other checks use the full scene.
+Set TRACK_ONLY=1 when running pro.gd for a faster pass over all 1,213 turns that samples camera motion every five frames and skips audio and particle updates. The other checks use the full scene.
 
 For a short scripted demonstration, run `godot --path DriftRush --script "$PWD/tests/movie.gd" --fixed-fps 60 --write-movie "$PWD/demo.avi"`. The tests and movie recorder are outside the exported game.
