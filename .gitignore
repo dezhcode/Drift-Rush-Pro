@@ -10,3 +10,5 @@ __pycache__/
 *.avi
 *.log
 build/web/
+
+native_audio/_build/

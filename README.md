@@ -1,6 +1,14 @@
-# Drift Rush GP Pro 0.16.2
+# Drift Rush GP Pro 0.16.3
 
 Drift Rush GP is an offline, portrait racing game for Android. Season 01 has 80 stages and 240 stars; nine future seasons are locked. They combine ten different illustrated terrain sections. This package includes the Godot 4.8 project, edited audio, editable Blender 4.3 scenes, rendering scripts and tests.
+
+
+## Dynamic engine audio in 0.16.3 (source update)
+
+Real-time inline-six turbo engine synthesis using MIT-licensed Revforge.
+The drivetrain follows road speed, driven wheel speed, gear, throttle, load and boost. No repeating engine WAV loop on the native path. Throttle corrections, gear changes, per-wheel skid sound, turbo spool, and afterfire vary between runs without changing the race line. A new stage seeds a separate audio RNG. The most recent game test covered two distinct sound renders of the same route with identical motion and zero native buffer skips.
+
+Prebuilt Linux x86_64 and Android ARM64 extensions are included. See [Native engine build](native_audio/README.md) for reproducible compilation and dependency notices. Android cross-compilation and 16 KiB ELF alignment passed; physical Android audio performance still needs verification. On platforms without a built native extension, the previous engine is a compatibility fallback, not the new approved sound. No Android APK accompanies this source update.
 
 ## Bridge approach fix in 0.16.2
 

@@ -97,7 +97,7 @@ func go():
         lag=maxf(lag,game.ride.camera_lag)
         kick=maxf(kick,absf(game.ride.shift_kick))
         wind=maxf(wind,game.sounds.air.volume_linear)
-        growl=maxf(growl,game.sounds.growl.volume_linear)
+        growl=maxf(growl,game.native_player.volume_linear)
         if game.hooked:
             nose=maxf(nose,game.ride.pitch)
             roll=maxf(roll,absf(game.sim.roll))
@@ -105,11 +105,11 @@ func go():
             if game.sim.contact>1.0:break
         if tick%36==0:await process_frame
     check(game.hooked and game.phase==game.Mode.RUN,"actual corner reached")
-    check(wind>.25 and growl>.14 and game.gear>1,"speed-dependent mix")
+    check(wind>.25 and growl>.55 and not game.native_failed and game.gear>1,"speed-dependent mix")
     check(lag>12. and kick>.35 and nose>2. and roll>1.,"chassis feedback")
     check(skew>.07 and game.smoke.size()>1 and game.smoke.size()<=92,"two tire temperatures and smoke budget")
     check(game.marks.size()>5 and absf(game.marks[-1][4]-game.marks[-1][6])>.04,"per-tire tracks")
-    print("Camera lag %.1f px, shift %.2f, nose %.2f, roll %.2f, wind %.2f, growl %.2f, heat difference %.2f, %d puffs, %d mark pairs"%[lag,kick,nose,roll,wind,growl,skew,game.smoke.size(),game.marks.size()])
+    print("Camera lag %.1f px, shift %.2f, nose %.2f, roll %.2f, wind %.2f, native engine %.2f, heat difference %.2f, %d puffs, %d mark pairs"%[lag,kick,nose,roll,wind,growl,skew,game.smoke.size(),game.marks.size()])
     game._reset()
     check(game.sim.wheel_angle==[0.,0.,0.,0.] and game.marks.is_empty() and game.smoke.is_empty() and game.ride.camera_lag==0.,"restart")
     for player in game.sounds.values():player.stop()

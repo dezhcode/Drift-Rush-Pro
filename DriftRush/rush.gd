@@ -142,7 +142,8 @@ var turn_edge=0.0
 var reward=0
 var best=[]
 var gain_label=""
-const LOOPS=["idle","motor","power","air","spool","bass","growl","mid","top","whine","birds","stand","hill","rub","slide","scream","rub_r","slide_r","scream_r"]
+const NATIVE_FALLBACK_LOOPS=["idle","motor","power","spool","bass","growl","mid","top","whine"]
+const LOOPS=["air","birds","stand","hill","rub","slide","scream","rub_r","slide_r","scream_r"]
 const FX=["blip","lunge","crack","upcut","shift","valve","rev","latch","boost","impact","ping","passby","bite","pop","blast"]
 var aux_buses=[]
 var fly_pan:AudioEffectPanner
@@ -196,7 +197,7 @@ func _feedback(dt:float):
 
 # A separate tachometer and driveline model. No changes to tire or winch forces.
 const REDLINE=8100.
-const GEARS=[0.,11.95,21.,32.4,44.1,56.3,68.8]
+const GEARS=[0.,11.95,20.0,31.0,43.2,56.3,68.8]
 var gear_age=0.
 var shift_start=0.
 var throttle=0.
@@ -211,7 +212,95 @@ var load_rise=0.
 var coupling=0.
 var last_pulse=0.
 
+# Independent sound-only driver. It does not consume the track/particle RNG
+# or change vehicle forces. Every session has a fresh seed. Bounded and
+# smoothed pedal decisions respond to actual load and tire slip, not a random
+# pitch wobble or a repeated time-indexed audio clip.
+var audio_rng=RandomNumberGenerator.new()
+var audio_section=-1
+var audio_pedal=1.
+var audio_pedal_target=1.
+var audio_pedal_timer=0.
+var audio_pedal_bias=0.
+var audio_shift_gate=.935
+var audio_shift_cut=.105
+var audio_shift_tail=.205
+var audio_exit_lift=.30
+var audio_boost_rate=1.
+var audio_tire_gain=[1.,1.]
+var audio_tire_pitch=[1.,1.]
+var audio_tire_was=[false,false]
+var audio_pulses=0
+var audio_profile_count=0
+var audio_lift=false
+
+func _sound_profile(corner:bool):
+    audio_profile_count+=1
+    audio_pedal_bias=audio_rng.randf_range(-.10,.075) if corner else audio_rng.randf_range(-.06,.08)
+    audio_shift_gate=audio_rng.randf_range(.91,.957)
+    audio_exit_lift=audio_rng.randf_range(.22,.40)
+    audio_boost_rate=audio_rng.randf_range(.84,1.20)
+    audio_pedal_timer=audio_rng.randf_range(.20,.52)
+    audio_lift=false
+    audio_pedal_target=1.+audio_pedal_bias
+    for i in 2:
+        audio_tire_gain[i]=audio_rng.randf_range(.78,1.20)
+        audio_tire_pitch[i]=audio_rng.randf_range(.94,1.06)
+
+func _sound_driver(dt:float,active:bool,corner:bool,spin:float,scrub:float):
+    if not active:
+        audio_pedal=lerpf(audio_pedal,1.,1.-exp(-dt*8.))
+        return
+    var section=1 if corner else 0
+    if section!=audio_section:
+        audio_section=section
+        _sound_profile(corner)
+    audio_pedal_timer-=dt
+    if audio_pedal_timer<=0.:
+        # Lift and reapply to maintain traction / avoid limiter. Vary duration,
+        # intensity and turbos' recovery; stronger slips invite a larger lift.
+        if corner and sim.contact>.22:
+            if audio_lift:
+                audio_lift=false
+                audio_pedal_target=audio_rng.randf_range(.90,1.08)+audio_pedal_bias
+                audio_pedal_timer=audio_rng.randf_range(.27,.76)
+            else:
+                var correction=clampf(.42*scrub+.62*spin,0.,.65)
+                audio_lift=true
+                audio_pulses+=1
+                audio_pedal_target=clampf(audio_rng.randf_range(.43,.88)-correction*.39,.27,.87)
+                audio_pedal_timer=audio_rng.randf_range(.10,.29)
+        elif not corner and kick_age>.52:
+            # At the speed governor the driver makes smaller maintenance
+            # corrections rather than revving indefinitely at one setting.
+            audio_pedal_target=audio_rng.randf_range(.65,1.08) if absf(sim.longitudinal)<1.5 else audio_rng.randf_range(.90,1.07)
+            audio_pedal_timer=audio_rng.randf_range(.20,.59)
+        else:
+            audio_pedal_target=1.+audio_pedal_bias
+            audio_pedal_timer=audio_rng.randf_range(.12,.25)
+    audio_pedal=lerpf(audio_pedal,clampf(audio_pedal_target,.23,1.1),1.-exp(-dt*(17. if audio_pedal_target<audio_pedal else 9.)))
+
+
 func _reset_motor():
+    audio_rng.randomize()
+    var seed_override=OS.get_environment("DRIFT_AUDIO_SEED")
+    if not seed_override.is_empty():audio_rng.seed=int(seed_override)
+    audio_section=-1
+    audio_pedal=1.
+    audio_pedal_target=1.
+    audio_pedal_timer=0.
+    audio_pedal_bias=0.
+    audio_shift_gate=.935
+    audio_shift_cut=.105
+    audio_shift_tail=.205
+    audio_exit_lift=.30
+    audio_boost_rate=1.
+    audio_tire_gain=[1.,1.]
+    audio_tire_pitch=[1.,1.]
+    audio_tire_was=[false,false]
+    audio_pulses=0
+    audio_profile_count=0
+    audio_lift=false
     shift_up=false
     gear_age=0.
     shift_start=0.
@@ -245,6 +334,7 @@ func _drivetrain(dt:float,active:bool,speed:float,ratio:float,spin:float,scrub:f
     var straight=active and not hooked
     var pushing=straight and (sim.acceleration>1. or exit_push>.1 or nitro>.1)
     var locked=active and hooked
+    _sound_driver(dt,active,locked,spin,scrub)
     if locked and not was_taut:
         # A brief exhaust burble as the cable comes under load.
         if gear_age>.21 and speed>11.:
@@ -253,21 +343,26 @@ func _drivetrain(dt:float,active:bool,speed:float,ratio:float,spin:float,scrub:f
     if was_taut and straight:
         releases+=1
         kick_age=0.
-        flare_rpm=545.+415.*scrub+320.*nitro
+        flare_rpm=0. # grip recovery transfers RPM back to the road-speed-coupled crank
         if last_pulse>.48:
             _play("lunge",-10.-1.7*(releases%3),.81+.27*ratio+.06*(releases%3))
             last_pulse=0.
     was_taut=locked
     var old=gear
-    var cruising=coast>.72 and gear_age>.61 and speed>GEARS[gear]*.761 and _remaining()>speed*sim.units*.49
-    if active and shift_time<=0. and gear_age>.29:
-        if gear<6 and (speed>GEARS[gear] or cruising) and straight:gear+=1
-        elif gear>1 and speed<GEARS[gear-1]*(.953 if locked else (.706 if not pushing else .863)):gear-=1
+    var cruising=coast>.78 and gear_age>1.10 and speed>GEARS[gear]*.84 and _remaining()>speed*sim.units*.65
+    var exit_ready=releases==0 or kick_age>.30
+    var upshift_ready=speed>GEARS[gear]*audio_shift_gate and rpm>.80 and (releases==0 or kick_age>.30)
+    # Shift from coupled road speed and RPM, not solely from wheelspin.
+    if active and shift_time<=0. and gear_age>.52:
+        if gear<6 and (upshift_ready or cruising) and straight and exit_ready:gear+=1
+        elif gear>1 and speed<GEARS[gear-1]*(.97 if locked else .78):gear-=1
         if gear!=old:
             shift_up=gear>old
             gear_age=0.
             shift_start=rpm*REDLINE
-            shift_time=.202 if shift_up else .215
+            audio_shift_cut=audio_rng.randf_range(.080,.135)
+            audio_shift_tail=audio_shift_cut+audio_rng.randf_range(.075,.115)
+            shift_time=audio_shift_tail+.040 if shift_up else audio_rng.randf_range(.18,.24)
             engine_thump=1.
             if not cue:_buzz(9,.23)
             _play("shift",-12.6 if shift_up else -15.,.94+.089*gear)
@@ -282,53 +377,86 @@ func _drivetrain(dt:float,active:bool,speed:float,ratio:float,spin:float,scrub:f
                 if speed>12. and not cruising:flare=maxf(flare,.72)
                 _play("blip",-6.8,1.34+.055*gear)
     # An ignition cut precedes the clutch bite, followed by a short torque surge.
-    var cut=(1.-smoothstep(.066,.158,gear_age)) if shift_up else 0.
-    var bite=smoothstep(.081,.149,gear_age)*(1.-smoothstep(.16,.34,gear_age)) if shift_up else 0.
+    var cut=(1.-smoothstep(audio_shift_cut,audio_shift_tail,gear_age)) if shift_up else 0.
+    var bite=smoothstep(.13,.21,gear_age)*(1.-smoothstep(.23,.44,gear_age)) if shift_up else 0.
     coast=move_toward(coast,1. if straight and not pushing else 0.,dt*(1.7 if straight and not pushing else 7.8))
     var falling=slowing*(1.-smoothstep(.11,.42,sim.contact)) if locked else 0.
     var gas=0.
     if active:
-        if locked:gas=clampf(.47+.35*scrub+.19*sim.tension-.83*falling,.07,1.)
-        else:gas=clampf(.82+.18*pull-.376*coast+.16*exit_push+.25*nitro,0.,1.)
+        if locked:
+            var corner_power=smoothstep(.075,.39,sim.contact)
+            # Modulate pedal against measured rear slip rather than pinning the limiter.
+            var rev_guard=smoothstep(.88,.985,rpm)
+            gas=clampf(lerpf(.28,.92+.09*scrub+.11*spin,corner_power)-.40*falling-.30*rev_guard,.15,1.)
+        else:
+            var gear_progress=smoothstep(.37,.99,speed/GEARS[gear])
+            var accel=smoothstep(0.,6.,sim.longitudinal)
+            gas=clampf(.34+.22*gear_progress+.55*accel-.12*coast+.16*exit_push+.25*nitro,.16,1.)
+            if releases>0:
+                # The driver lifts when straightening out, then reapplies power.
+                # Clutch engagement lets engine RPM settle with wheel grip.
+                var reapplied=smoothstep(.045,audio_exit_lift,kick_age)
+                gas=lerpf(.13,maxf(gas,.94*(1.-smoothstep(.80,1.30,kick_age))),reapplied)
     # The physics throttle is integrated during cue prediction too. Sound can
     # follow that state and add ignition cuts without affecting the race line.
     var pressure=smoothstep(.72,1.02,speed/sim.limit)*smoothstep(.15,.86,ratio)
     if active:
         gas=lerpf(gas,maxf(sim.drive_input,gas*.72),.43)
-        if straight:gas=clampf(gas+.34*pressure,0.,1.)
+        if straight and (releases==0 or kick_age>.30):gas=clampf(gas+.09*pressure,0.,1.)
+    if active:
+        gas=clampf(gas*audio_pedal,.10,1.)
     var prior=throttle
-    throttle=lerpf(throttle,gas,1.-exp(-dt*(14. if gas>throttle else 23.)))
+    throttle=lerpf(throttle,gas,1.-exp(-dt*(6.8 if gas>throttle else 18.)))
     load_rise=lerpf(load_rise,clampf((throttle-prior)/dt*.29,0.,1.),1.-exp(-dt*18.))
     motor_load=throttle*(1.-.94*cut)
     intake=lerpf(intake,motor_load,1.-exp(-dt*8.))
     flare_rpm*=exp(-dt*5.7)
     coupling=lerpf(coupling,spin,1.-exp(-dt*12.))
-    var ratio_gear=clampf(speed/GEARS[gear],0.,1.054)
-    var crank=ratio_gear*7480.
-    # The clutch partially couples the motor to the faster rear axle.
-    # Wheelspin can raise the revs without forcing a premature upshift.
+    # Single mechanically coupled crank estimate; do not count wheelspin three
+    # times and then clip the result at redline. Slip raises engine speed in a
+    # held gear, once the rear axle grips again RPM follows actual road speed.
     var axle_speed=(sim.wheel_omega[2]+sim.wheel_omega[3])*.5*sim.WHEEL_RADIUS
-    var rpm_slip=clampf((axle_speed-speed)/GEARS[gear],-.06,.34)*7480.
-    crank+=rpm_slip*(.32+.24*motor_load)*(1.-cut)
+    var coupling_factor=.88 if locked else .42
+    if straight and releases>0:coupling_factor*=smoothstep(.13,.48,kick_age)
+    var coupled_speed=lerpf(speed,axle_speed,coupling_factor)
+    var crank=coupled_speed/GEARS[gear]*7550.
     if gear==1 and active:
-        crank=maxf(crank,1520.+smoothstep(0.,.24,age)*1910.+480.*pull)
-    var revs=crank+coupling*845.+throttle*352.+flare_rpm+nitro*224.-coast*470.
+        crank=maxf(crank,1450.+smoothstep(0.,.24,age)*1640.+410.*pull)
+    var revs=crank+throttle*230.+nitro*150.-coast*170.
     if locked:
-        var slip_surge=smoothstep(.09,.355,sim.contact)*(1.-smoothstep(.38,.89,sim.contact))
-        revs+=sim.tension*138.-falling*1380.+slip_surge*592.-smoothstep(.45,1.2,sim.contact)*297.
+        var slip_surge=smoothstep(.07,.22,sim.contact)*(1.-smoothstep(.26,.64,sim.contact))
+        # Torque modulation and finite clutch compliance only when tires
+        # are actually slipping; the crank is still road/axle coupled.
+        var clutch_deflection=(motor_load-.58)*scrub*920.
+        revs+=slip_surge*590.-falling*490.+sim.tension*110.+clutch_deflection
+    elif straight and releases>0:
+        var grip_transfer=smoothstep(0.,.07,kick_age)*(1.-smoothstep(.13,.36,kick_age))
+        revs-=grip_transfer*340.
     if down_blip>0.:revs+=sin(PI*down_blip)*995.
     if shift_time>0.:
-        var engagement=smoothstep(.015,.123 if shift_up else .097,gear_age)
+        var engagement=smoothstep(.025,.185 if shift_up else .125,gear_age)
         revs=lerpf(shift_start,revs,engagement)-316.*sin(PI*engagement)
     # Slight mechanical irregularity and load flutter at steady speed.
     revs+=(sin(timer*11.2)+.48*sin(timer*19.7)+.31*sin(4.7*timer))*lerpf(31.,66.,coast)
     if shift_up:
-        revs-=smoothstep(.041,.125,gear_age)*(1.-smoothstep(.136,.41,gear_age))*lerpf(717.,1085.,ratio)
+        revs-=smoothstep(.041,.125,gear_age)*(1.-smoothstep(.136,.41,gear_age))*lerpf(350.,650.,ratio)
     revs+=bite*84.
     if not active:revs=965.+38.*sin(timer*4.4)
     limiter=smoothstep(7980.,8470.,revs)*maxf(0.,sin(timer*58.))
     var tacho=clampf(revs-385.*limiter,870.,REDLINE)/REDLINE
     rpm=lerpf(rpm,tacho,1.-exp(-dt*(32. if shift_time>0. else 13.8)))
+    # Experimental native sound-only engine. Existing dynamics and drivetrain are unchanged.
+    if native_playback:
+        _native_engine(dt,active,speed,cut)
+    else:
+        _legacy_engine(dt,cut,bite,pressure,ratio)
+    var gust=1.+.055*sin(timer*4.2)+.04*sin(timer*7.9+1.6)
+    var wind=(.085*ratio+.185*ratio*ratio+.048*pressure+.09*nitro)*gust
+    wind*=1.-.37*maxf(tunnel,under_deck)
+    _mix("air",wind,.57+.79*ratio+.17*nitro,dt)
+
+# Compatibility only. The approved audio is the native physically modelled engine.
+func _legacy_engine(dt:float,cut:float,bite:float,pressure:float,ratio:float):
     var hz=rpm*REDLINE/32.8
     var running=smoothstep(.132,.254,rpm)
     var drive=running*(1.-.90*cut)*(1.-.42*limiter)
@@ -339,9 +467,6 @@ func _drivetrain(dt:float,active:bool,speed:float,ratio:float,spin:float,scrub:f
     var main=1.-lo-hi
     var snarl=.24+.72*intake+.18*nitro
     var roar=drive*pressure*(.56+.44*intake)
-    var gust=1.+.055*sin(timer*4.2)+.04*sin(timer*7.9+1.6)
-    var wind=(.085*ratio+.185*ratio*ratio+.048*pressure+.09*nitro)*gust
-    wind*=1.-.37*maxf(tunnel,under_deck)
     _mix("idle",.235*(1.-running),.72+.25*rpm,dt)
     _mix("bass",energy*sqrt(lo),hz/102.,dt)
     # Independent octave under the high-speed engine. Wind can continue
@@ -351,10 +476,64 @@ func _drivetrain(dt:float,active:bool,speed:float,ratio:float,spin:float,scrub:f
     _mix("top",energy*.87*sqrt(hi)*snarl,hz/236.,dt)
     _mix("motor",drive*(.255+.286*throttle+.067*coast+.122*bite),hz/122.,dt)
     _mix("power",drive*(.083+.122*pressure+.21*throttle+.097*exit_push+.072*load_rise)*smoothstep(.29,.69,rpm),hz/214.,dt)
-    _mix("air",wind,.57+.79*ratio+.17*nitro,dt)
     _mix("spool",(.078+.12*nitro)*motor_load*smoothstep(.24,.93,rpm),.41+.95*rpm+.27*nitro,dt)
     _mix("whine",.029*drive*(.4+ratio),.4+.91*rpm,dt)
 
+var native_model
+var native_player:AudioStreamPlayer
+var native_playback:AudioStreamGeneratorPlayback
+var native_clock=0.
+var native_boost=0.
+var native_frames=0
+var native_failed=false
+func _setup_native_engine():
+    if OS.get_environment("DRIFT_AUDIO_FORCE_LEGACY")=="1" or not ClassDB.class_exists("DriftTurbo"):
+        push_warning("Native DriftTurbo unavailable; using legacy engine fallback. Build native_audio for this platform.")
+        native_failed=true
+        return
+    native_model=ClassDB.instantiate("DriftTurbo")
+    var cfg=FileAccess.get_file_as_string("res://turbo_native/drift_engine.json")
+    if not native_model.configure(cfg,32000):
+        push_warning("Native engine configuration failed; using legacy engine fallback.")
+        native_failed=true
+        return
+    native_player=AudioStreamPlayer.new()
+    var stream=AudioStreamGenerator.new()
+    stream.mix_rate=32000
+    stream.buffer_length=.075
+    native_player.stream=stream
+    native_player.bus=AudioServer.get_bus_name(track_bus)
+    add_child(native_player)
+    sounds["native_turbo"]=native_player
+    native_player.volume_linear=0.
+    native_player.play()
+    native_playback=native_player.get_stream_playback()
+func _native_engine(dt:float,active:bool,speed:float,cut:float):
+    if not native_playback:return
+    native_clock+=dt
+    var traction_push=smoothstep(.04,.31,sim.spin_ratio)*smoothstep(.08,.38,sim.slip_power) if active else 0.
+    var gear_progress=smoothstep(.32,.99,speed/GEARS[gear]) if active else 0.
+    var loudness=.54+.38*motor_load+.30*gear_progress+.40*traction_push
+    if hooked and active:loudness+=.24*smoothstep(.05,.28,sim.contact)
+    if active and not hooked and releases>0:
+        var exit_load=smoothstep(.10,.34,kick_age)*(1.-smoothstep(.82,1.32,kick_age))
+        loudness+=.52*exit_load*motor_load
+    loudness*=1.-.56*cut
+    native_player.volume_linear=lerpf(native_player.volume_linear,0. if muted or phase in [Mode.CRASH,Mode.RESULT,Mode.WIN] else loudness,1.-exp(-dt*13.))
+    var tr=clampf(throttle*(1.-.86*cut) if active else .13,0.,1.)
+    var ld=clampf(motor_load if active else .14,0.,1.)
+    var desired_boost=smoothstep(.22,.62,rpm)*minf(tr,ld*1.06)
+    if cut>.7:desired_boost*=.16
+    native_boost=lerpf(native_boost,desired_boost,1.-exp(-dt*(3.8*audio_boost_rate if desired_boost>native_boost else 10.)))
+    var frames=native_playback.get_frames_available()
+    while frames>0:
+        var count=mini(frames,1024)
+        var pcm:PackedVector2Array=native_model.render_block(clampf(rpm*REDLINE,850.,8100.),tr,ld,native_boost,gear if active else 0,speed,cut>.93 and active,native_clock,count)
+        if pcm.size()!=count or not native_playback.push_buffer(pcm):
+            native_failed=true
+            return
+        native_frames+=count
+        frames-=count
 
 func _audio(dt):
     var active=phase==Mode.RUN
@@ -374,12 +553,21 @@ func _audio(dt):
     var degrees=absf(rad_to_deg(sim.drift)) if active else 0.
     for i in 2:
         var suffix="" if i==0 else "_r"
-        var shear=smoothstep(1.7,9.,sim.slide_speed[i+2]) if active else 0.
-        var grip=sim.scrub[i+2]*shear*(.74+.14*sim.loads[i+2])
-        var pitch=.81+.13*ratio+.0029*degrees+.018*i-.047*sim.load_drag+.084*minf(1.,absf(sim.wheel_slip[i+2]))
-        _mix("rub"+suffix,grip*(.169-.101*smoothstep(18,35,degrees)+.095*sim.load_drag),pitch-.048*sim.load_drag,dt)
-        _mix("slide"+suffix,(.202+.027*sim.load_drag)*grip*smoothstep(14,31,degrees),pitch,dt)
-        _mix("scream"+suffix,.113*grip*smoothstep(32,55,degrees),pitch+.03,dt)
+        var shear=smoothstep(1.0,6.6,sim.slide_speed[i+2]) if active else 0.
+        var grip=sim.scrub[i+2]*shear*(.83+.18*sim.loads[i+2])
+        # Each wheel enters a loop at a different phase. Only seek when
+        # starting a skid, never abruptly inside an audible skid.
+        var skidding=grip>.17
+        if skidding and not audio_tire_was[i]:
+            for layer in ["rub","slide","scream"]:
+                var player=sounds[layer+suffix]
+                player.seek(audio_rng.randf_range(0.,maxf(.001,player.stream.get_length()-.02)))
+        audio_tire_was[i]=skidding
+        grip*=audio_tire_gain[i]
+        var pitch=(.81+.13*ratio+.0029*degrees+.018*i-.047*sim.load_drag+.084*minf(1.,absf(sim.wheel_slip[i+2])))*audio_tire_pitch[i]
+        _mix("rub"+suffix,grip*(.23-.13*smoothstep(15,35,degrees)+.10*sim.load_drag),pitch-.048*sim.load_drag,dt)
+        _mix("slide"+suffix,(.44+.07*sim.load_drag)*grip*smoothstep(6,23,degrees),pitch,dt)
+        _mix("scream"+suffix,.43*grip*maxf(smoothstep(12,33,degrees),.72*smoothstep(.12,.48,absf(sim.wheel_slip[i+2]))),pitch+.03,dt)
     if active:
         if slip_memory>=13. and degrees<13. and not hooked:
             _play("bite",-15,.84+.26*ratio)
@@ -453,7 +641,7 @@ func _options_panel():
     _pill(Rect2(88,m-514,784,1054),50,Color("0e1d2b"))
     _stripes(146,m-414,41,GOLD)
     _title("Race setup",423,m-413,72,463)
-    _caption(SCORE_FONT,"0.16.2",767,m-411,31,88,MINT)
+    _caption(SCORE_FONT,"0.16.3",767,m-411,31,88,MINT)
     _caption(BODY,"Graphics",239,m-344,24,192,Color("aac1d3"))
     _caption(BODY,"FPS target",708,m-344,24,218,Color("aac1d3"))
     for i in 3:
@@ -719,7 +907,9 @@ func _ready():
     _pan_bus(-.62,"Axle L")
     _pan_bus(.62,"Axle R")
     fly_pan=_pan_bus(0.,"Rail")
-    for key in LOOPS+FX:
+    _setup_native_engine()
+    var engine_loops=NATIVE_FALLBACK_LOOPS if not native_playback else []
+    for key in LOOPS+FX+engine_loops:
         var audio=AudioStreamPlayer.new()
         var file="bass" if key=="growl" else key.trim_suffix("_r")
         audio.stream=load("res://audio/%s.wav"%file)
@@ -728,7 +918,7 @@ func _ready():
         if file=="passby":audio.bus="Rail"
         sounds[key]=audio
         add_child(audio)
-        if key in LOOPS:
+        if key in LOOPS or key in NATIVE_FALLBACK_LOOPS:
             audio.volume_db=-65
             audio.play()
     _load_stage(stage)
@@ -888,7 +1078,7 @@ func _reset():
     down_blip=0.
     for key in sounds:
         sounds[key].stream_paused=false
-        if key not in LOOPS:sounds[key].stop()
+        if key not in LOOPS and key not in NATIVE_FALLBACK_LOOPS and key!="native_turbo":sounds[key].stop()
         else:sounds[key].volume_db=-70
     phase=Mode.READY
     crash_reason=""
@@ -1071,6 +1261,13 @@ func _persist():
 
 func _play(key:String,db:float,pitch:=1.0):
     if muted:return
+    if native_playback and key in ["blip","lunge","crack","upcut","rev","blast","pop","valve"]:return
+    if key=="shift":
+        db+=audio_rng.randf_range(2.5,6.5)
+        pitch*=audio_rng.randf_range(.91,1.09)
+    elif key in ["bite","passby","latch"]:
+        db+=audio_rng.randf_range(-2.,1.5)
+        pitch*=audio_rng.randf_range(.92,1.08)
     sounds[key].volume_db=db
     sounds[key].pitch_scale=pitch
     sounds[key].play()

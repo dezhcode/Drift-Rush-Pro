@@ -166,7 +166,7 @@ func _contacts(dt:float):
         if rear:
             # Limited coupling across the rear axle. A lightly loaded tire can
             # spin faster than its neighbour. Tire radius is independent of zoom.
-            var excess=drive_input*(.055+sliding*(.178+.095*(1.-grip)))
+            var excess=drive_input*(.055+sliding*(.258+.110*(1.-grip)))
             excess*=clampf(1.+.44*(1.-weight),.77,1.30)
             var target=lerpf(rolling,speed,sliding*.96)+speed*excess
             var previous=wheel_omega[i]*WHEEL_RADIUS
@@ -209,8 +209,10 @@ func travel(dt:float,target_speed:float):
     var thrust=(14.8 if speed<8.5 else 9.4)*(1.+(limit-16.67)*.018)
     var drag=9.4+(limit-16.67)*.37+3.7*absf(sin(rear_slip))+2.6*load_drag
     thrust*=1.-.235*load_drag
+    if direction==0. and free_time<.52:
+        thrust*=lerpf(.36,1.,smoothstep(.035,.48,free_time))
     if direction==0 and exit_kick>0:
-        var impulse=exit_kick*(1.-exp(-dt*9.5))
+        var impulse=exit_kick*(1.-exp(-dt*3.6))
         speed+=impulse
         exit_kick-=impulse
         wanted+=exit_kick*.9

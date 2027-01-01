@@ -1,0 +1,8 @@
+[configuration]
+entry_symbol = "drift_turbo_init"
+compatibility_minimum = "4.5"
+reloadable = false
+
+[libraries]
+linux.x86_64 = "res://turbo_native/libdrift_turbo.so"
+android.arm64 = "res://turbo_native/libdrift_turbo.android.arm64.so"
